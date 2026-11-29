@@ -8,17 +8,10 @@
 //!
 //! The descriptor, little-endian: a version word, a count word, then `count` records of an interface
 //! id (`u64`, each interface crate's `INTERFACE_ID`, strictly ascending) and that interface's
-//! version (`u32`). One list has one encoding. The descriptor has two versions, and they differ in
-//! how a record's version word reads:
-//!
-//! - Descriptor version 1: the record's version is one plain number. A host serves one version of
-//!   an interface, and the program must declare exactly that one.
-//! - Descriptor version 2, the one this crate writes: the record's version is a pair, see
-//!   [`InterfaceVersion`]. The breaking part must match the host's exactly, and the additions part
-//!   must be at most the host's.
-//!
-//! The reader accepts both. The encoder writes version 2 unless [`encode_interfaces_version`] is
-//! asked for version 1.
+//! version (`u32`). One list has one encoding. The reader accepts descriptor versions 1 and 2 and
+//! the encoder writes 2. They differ only in how a record's version reads. In version 1 it is one
+//! plain number that must equal the host's. In version 2 it is an [`InterfaceVersion`] pair: the
+//! breaking part must match the host's, and the additions part must be at most the host's.
 //!
 //! The note's header (the owner string, then the type and the descriptor) is the one every note in
 //! that section has. The owner string names the operating system that reads the note.
