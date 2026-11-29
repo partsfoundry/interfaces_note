@@ -140,7 +140,8 @@ impl InterfaceVersion {
 
     /// The pair as one word, breaking part in the high half.
     pub const fn word(self) -> u32 {
-        ((self.breaking as u32) << 16) | self.additions as u32
+        let (high, low) = (self.breaking.to_le_bytes(), self.additions.to_le_bytes());
+        u32::from_le_bytes([low[0], low[1], high[0], high[1]])
     }
 
     /// **Whether a provider at `provider` can serve a program built against this version.** The
