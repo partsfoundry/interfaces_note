@@ -6,6 +6,12 @@ sentence beside it.
 ## Unreleased
 
 - First version.
+- Add descriptor version 2, which this crate now writes: a record's version is a pair of two 16-bit
+  halves in one `u32`, breaking part high, so a host can serve a program built against an older
+  additions part. The reader still reads descriptor version 1, which compares by equality. New
+  names, all provisional: `InterfaceVersion`, `INTERFACES_VERSION_ONE`,
+  `encode_interfaces_version`, `Interfaces::descriptor_version`. `INTERFACES_VERSION` is now 2, and
+  `check_served` follows the descriptor version of the list it reads.
 
 ## BUGS
 

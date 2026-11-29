@@ -6,9 +6,12 @@
 //! host serves at another version. The other interfaces a note lists are carried and not compared
 //! at spawn. The note has a type of its own, `4`, and not a descriptor version.
 //!
-//! The descriptor, version 1, little-endian: a version word, a count word, then `count` records of
-//! an interface id (`u64`, each interface crate's `INTERFACE_ID`, strictly ascending) and that
-//! interface's version (`u32`). One list has one encoding.
+//! The descriptor, little-endian: a version word, a count word, then `count` records of an interface
+//! id (`u64`, each interface crate's `INTERFACE_ID`, strictly ascending) and that interface's
+//! version (`u32`). One list has one encoding. The reader accepts descriptor versions 1 and 2 and
+//! the encoder writes 2. They differ only in how a record's version reads. In version 1 it is one
+//! plain number that must equal the host's. In version 2 it is an [`InterfaceVersion`] pair: the
+//! breaking part must match the host's, and the additions part must be at most the host's.
 //!
 //! The note's header (the owner string, then the type and the descriptor) is the one every note in
 //! that section has. The owner string names the operating system that reads the note.
@@ -23,7 +26,7 @@
 //!   has to lie in a readable `PT_LOAD`. A program whose link script drops it carries no note,
 //!   which the next rule reads as declaring nothing.
 //! - An absent note, and an absent entry for an interface, pass [`Interfaces::check_served`]: only
-//!   a different version refuses.
+//!   an entry the host cannot serve refuses.
 //! - Each interface crate owns its id for good; the registry of ids lives with the system that
 //!   reads the note, and this crate reserves `21` for itself.
 //!
@@ -83,8 +86,70 @@ pub const INTERFACES: u32 = 4;
 /// [`INTERFACES_VERSION`].
 pub const INTERFACE_ID: u64 = 21;
 
-/// The version of the [`INTERFACES`] descriptor this crate writes and reads.
-pub const INTERFACES_VERSION: u32 = 1;
+/// The first version of the [`INTERFACES`] descriptor. A record's version is one plain number, and
+/// the host compares it for equality. The reader still accepts it.
+pub const INTERFACES_VERSION_ONE: u32 = 1;
+
+/// The version of the [`INTERFACES`] descriptor this crate writes: 2. A record's version is an
+/// [`InterfaceVersion`] pair held in one `u32`. The reader accepts this version and
+/// [`INTERFACES_VERSION_ONE`].
+pub const INTERFACES_VERSION: u32 = 2;
+
+/// **A version of an interface, as a pair**: a breaking part and an additions part. The breaking
+/// part changes when a change can break a program built against an older one. The additions part
+/// counts changes that only add, and a program built against an older additions part keeps
+/// working.
+///
+/// The pair travels as one `u32` of two 16-bit halves, the breaking part in the high half and the
+/// additions part in the low half, so comparing two words as numbers orders their versions.
+///
+/// ```
+/// use interfaces_note::InterfaceVersion;
+/// let program = InterfaceVersion::new(2, 3);
+/// assert_eq!(program.word(), 0x0002_0003);
+/// assert!(program.is_served_by(InterfaceVersion::new(2, 3)));
+/// assert!(program.is_served_by(InterfaceVersion::new(2, 9)));
+/// assert!(!program.is_served_by(InterfaceVersion::new(2, 2)));
+/// assert!(!program.is_served_by(InterfaceVersion::new(3, 9)));
+/// ```
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct InterfaceVersion {
+    /// The breaking part, the high half of the word. It must match the provider's exactly.
+    pub breaking: u16,
+    /// The additions part, the low half of the word. It must be at most the provider's.
+    pub additions: u16,
+}
+
+impl InterfaceVersion {
+    /// The pair with these two parts.
+    pub const fn new(breaking: u16, additions: u16) -> Self {
+        Self {
+            breaking,
+            additions,
+        }
+    }
+
+    /// The pair held in `word`: the high half is the breaking part, the low half the additions
+    /// part. Every word is a pair.
+    pub const fn from_word(word: u32) -> Self {
+        Self {
+            breaking: (word >> 16) as u16,
+            additions: (word & 0xffff) as u16,
+        }
+    }
+
+    /// The pair as one word, breaking part in the high half.
+    pub const fn word(self) -> u32 {
+        let (high, low) = (self.breaking.to_le_bytes(), self.additions.to_le_bytes());
+        u32::from_le_bytes([low[0], low[1], high[0], high[1]])
+    }
+
+    /// **Whether a provider at `provider` can serve a program built against this version.** The
+    /// breaking parts must be equal, and this additions part must be at most the provider's.
+    pub const fn is_served_by(self, provider: Self) -> bool {
+        self.breaking == provider.breaking && self.additions <= provider.additions
+    }
+}
 
 /// The most interfaces one note may declare: 64, far past the handful a program links, and a bound
 /// on what a malformed count can make a reader walk.
@@ -98,7 +163,8 @@ pub const INTERFACE_RECORD_BYTES: usize = 12;
 pub struct DeclaredInterface {
     /// The crate's `INTERFACE_ID`.
     pub id: u64,
-    /// The crate's version constant when the program was built.
+    /// The crate's version constant when the program was built. In a descriptor version 2 it is an
+    /// [`InterfaceVersion`] word; in a descriptor version 1 it is a plain number.
     pub version: u32,
 }
 
@@ -107,10 +173,10 @@ pub const fn descriptor_bytes(count: usize) -> usize {
     8 + count * INTERFACE_RECORD_BYTES
 }
 
-/// The bytes of an interface list. A `const fn`, so a program's list is computed by the compiler;
-/// `LEN` is [`descriptor_bytes`] of the list's length. It panics, a compile error in a constant, on a
-/// `LEN` that is not that length, more than [`MAXIMUM_INTERFACES`] entries, or ids that do not
-/// strictly ascend.
+/// The bytes of an interface list, as descriptor version [`INTERFACES_VERSION`] (2). A `const fn`,
+/// so a program's list is computed by the compiler; `LEN` is [`descriptor_bytes`] of the list's
+/// length. It panics, a compile error in a constant, on a `LEN` that is not that length, more than
+/// [`MAXIMUM_INTERFACES`] entries, or ids that do not strictly ascend.
 ///
 /// # Examples
 ///
@@ -123,6 +189,33 @@ pub const fn descriptor_bytes(count: usize) -> usize {
 /// assert_eq!(decode_interfaces(&bytes).unwrap().len(), 2);
 /// ```
 pub const fn encode_interfaces<const LEN: usize>(list: &[DeclaredInterface]) -> [u8; LEN] {
+    encode_interfaces_version(INTERFACES_VERSION, list)
+}
+
+/// The bytes of an interface list as descriptor version `descriptor_version`, which is
+/// [`INTERFACES_VERSION_ONE`] or [`INTERFACES_VERSION`]. The two layouts are identical byte for
+/// byte except the first word. The version only changes how a host reads each record's version.
+/// It panics on any other `descriptor_version`, and on everything [`encode_interfaces`] panics on.
+///
+/// ```
+/// use interfaces_note::{
+///     DeclaredInterface, INTERFACES_VERSION_ONE, decode_interfaces, descriptor_bytes,
+///     encode_interfaces_version,
+/// };
+/// let bytes: [u8; descriptor_bytes(1)] = encode_interfaces_version(
+///     INTERFACES_VERSION_ONE,
+///     &[DeclaredInterface { id: 4, version: 7 }],
+/// );
+/// assert_eq!(decode_interfaces(&bytes).unwrap().descriptor_version(), INTERFACES_VERSION_ONE);
+/// ```
+pub const fn encode_interfaces_version<const LEN: usize>(
+    descriptor_version: u32,
+    list: &[DeclaredInterface],
+) -> [u8; LEN] {
+    assert!(
+        descriptor_version == INTERFACES_VERSION_ONE || descriptor_version == INTERFACES_VERSION,
+        "a descriptor version is 1 or 2"
+    );
     assert!(
         list.len() <= MAXIMUM_INTERFACES,
         "an interface list holds at most 64 entries"
@@ -132,7 +225,7 @@ pub const fn encode_interfaces<const LEN: usize>(list: &[DeclaredInterface]) -> 
         "LEN must be descriptor_bytes(list.len())"
     );
     let mut out = [0u8; LEN];
-    put4(&mut out, 0, INTERFACES_VERSION.to_le_bytes());
+    put4(&mut out, 0, descriptor_version.to_le_bytes());
     put4(&mut out, 4, (list.len() as u32).to_le_bytes());
     let mut i = 0;
     while i < list.len() {
@@ -155,10 +248,17 @@ pub const fn encode_interfaces<const LEN: usize>(list: &[DeclaredInterface]) -> 
 /// **A decoded interface list**: a view of the descriptor [`decode_interfaces`] checked whole.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Interfaces<'a> {
+    descriptor_version: u32,
     records: &'a [u8],
 }
 
 impl<'a> Interfaces<'a> {
+    /// The descriptor version this list was read from: [`INTERFACES_VERSION_ONE`] or
+    /// [`INTERFACES_VERSION`]. It decides how [`Interfaces::check_served`] compares a version.
+    pub fn descriptor_version(&self) -> u32 {
+        self.descriptor_version
+    }
+
     /// How many interfaces.
     pub fn len(&self) -> usize {
         self.records.len() / INTERFACE_RECORD_BYTES
@@ -201,7 +301,8 @@ fn record(r: &[u8]) -> DeclaredInterface {
     }
 }
 
-/// **An [`INTERFACES`] descriptor, decoded**, or why not. An unknown version, a count past
+/// **An [`INTERFACES`] descriptor, decoded**, or why not. It reads descriptor versions 1 and 2. A
+/// descriptor version other than those, a count past
 /// [`MAXIMUM_INTERFACES`] or one that disagrees with the length, and ids that do not strictly
 /// ascend all refuse, so no second spelling of a list decodes.
 ///
@@ -215,7 +316,8 @@ fn record(r: &[u8]) -> DeclaredInterface {
 /// ```
 pub fn decode_interfaces(d: &[u8]) -> Result<Interfaces<'_>, Error> {
     let version = d.get(..4).ok_or(Error::NoVersion)?;
-    if u32::from_le_bytes([version[0], version[1], version[2], version[3]]) != INTERFACES_VERSION {
+    let descriptor_version = u32::from_le_bytes([version[0], version[1], version[2], version[3]]);
+    if descriptor_version != INTERFACES_VERSION_ONE && descriptor_version != INTERFACES_VERSION {
         return Err(Error::UnknownVersion);
     }
     let count = d.get(4..8).ok_or(Error::WrongLength)?;
@@ -235,7 +337,10 @@ pub fn decode_interfaces(d: &[u8]) -> Result<Interfaces<'_>, Error> {
         }
         previous = Some(id);
     }
-    Ok(Interfaces { records: &d[8..] })
+    Ok(Interfaces {
+        descriptor_version,
+        records: &d[8..],
+    })
 }
 
 /// **A program was built against a version of an interface that its host does not serve**, with
@@ -252,28 +357,47 @@ pub struct Refusal {
 }
 
 impl Interfaces<'_> {
-    /// **Whether this list's entry for `interface` is the version the host serves.** `Ok` when the
-    /// entry equals `served`, and also when the program declares nothing about `interface`: a
-    /// program without the entry runs as every program did before the note existed, and refusing it
-    /// waits on packages carrying the stamp. A different version is a [`Refusal`] naming both. This
-    /// is equality, not set membership: the system call application binary interface (ABI) never dual-serves.
+    /// **Whether this list's entry for `interface` is a version the host serves.** `served` is the
+    /// host's version word. `Ok` when the host serves the entry, and also when the program declares
+    /// nothing about `interface`: a program without the entry runs as every program did before the
+    /// note existed, and refusing it waits on packages carrying the stamp. Otherwise the result is a
+    /// [`Refusal`] naming both words. How the entry compares depends on the descriptor version:
+    ///
+    /// - Descriptor version 1: equality. Either side of `served` refuses.
+    /// - Descriptor version 2: both words are [`InterfaceVersion`] pairs. The breaking parts must be
+    ///   equal, and the program's additions part must be at most the host's.
     ///
     /// ```
     /// use interfaces_note::{DeclaredInterface, decode_interfaces, encode_interfaces, descriptor_bytes};
     /// let bytes: [u8; descriptor_bytes(1)] = encode_interfaces(&[DeclaredInterface { id: 4, version: 7 }]);
     /// let list = decode_interfaces(&bytes).unwrap();
+    /// // Descriptor version 2: the entry is the pair 0.7, so a host at 0.8 serves it.
     /// assert!(list.check_served(4, 7).is_ok());
-    /// assert!(list.check_served(4, 8).is_err());
+    /// assert!(list.check_served(4, 8).is_ok());
+    /// assert!(list.check_served(4, 6).is_err());
+    /// assert!(list.check_served(4, 0x0001_0007).is_err(), "a different breaking part");
     /// assert!(list.check_served(5, 1).is_ok(), "no entry, nothing to refuse");
     /// ```
     pub fn check_served(&self, interface: u64, served: u32) -> Result<(), Refusal> {
         match self.version_of(interface) {
-            Some(declared) if declared != served => Err(Refusal {
+            Some(declared) if !self.serves(declared, served) => Err(Refusal {
                 interface,
                 declared,
                 served,
             }),
             _ => Ok(()),
+        }
+    }
+}
+
+impl Interfaces<'_> {
+    /// Whether a host at `served` serves a record that declares `declared`, by this list's
+    /// descriptor version.
+    fn serves(&self, declared: u32, served: u32) -> bool {
+        if self.descriptor_version == INTERFACES_VERSION_ONE {
+            declared == served
+        } else {
+            InterfaceVersion::from_word(declared).is_served_by(InterfaceVersion::from_word(served))
         }
     }
 }
@@ -359,7 +483,11 @@ mod interface_verification {
                 n += 1;
             }
             assert!(n == 2);
-            assert!(encode_interfaces::<{ descriptor_bytes(2) }>(&declared) == d);
+            let again = encode_interfaces_version::<{ descriptor_bytes(2) }>(
+                list.descriptor_version(),
+                &declared,
+            );
+            assert!(again == d);
         }
     }
 
@@ -395,6 +523,22 @@ mod interface_verification {
         assert!(n == 2);
     }
 
+    /// Falsification: replayable `falsifications/interface_verification.a_version_is_served_when_breaking_parts_match_and_additions_do_not_exceed.patch`
+    /// **A version is served exactly when the breaking parts are equal and the program's additions
+    /// part is at most the host's**, for any two words, and the pair survives a trip through its
+    /// word.
+    ///
+    #[kani::proof]
+    fn a_version_is_served_when_breaking_parts_match_and_additions_do_not_exceed() {
+        let (program, host): (u32, u32) = (kani::any(), kani::any());
+        let served =
+            InterfaceVersion::from_word(program).is_served_by(InterfaceVersion::from_word(host));
+        assert!(
+            served == ((program >> 16) == (host >> 16) && (program & 0xffff) <= (host & 0xffff))
+        );
+        assert!(InterfaceVersion::from_word(program).word() == program);
+    }
+
     /// Falsification: replayable `falsifications/interface_verification.decode_interfaces_never_panics.patch`
     /// **`decode_interfaces` never panics, at any length up to one past a list of two.**
     ///
@@ -428,13 +572,14 @@ mod interface_tests {
     #[test]
     fn a_list_round_trips_at_the_documented_offsets() {
         let bytes: [u8; descriptor_bytes(3)] = encode_interfaces(&LIST);
-        assert_eq!(&bytes[..8], &[1, 0, 0, 0, 3, 0, 0, 0]);
+        assert_eq!(&bytes[..8], &[2, 0, 0, 0, 3, 0, 0, 0]);
         assert_eq!(
             &bytes[8 + 24..],
             &[8, 7, 6, 5, 4, 3, 2, 1, 0x0d, 0x0c, 0x0b, 0x0a]
         );
         let list = decode_interfaces(&bytes).unwrap();
         assert_eq!(list.len(), 3);
+        assert_eq!(list.descriptor_version(), INTERFACES_VERSION);
         assert!(list.iter().eq(LIST.iter().copied()));
         assert_eq!(list.version_of(4), Some(7));
         assert_eq!(list.version_of(0x0102_0304_0506_0708), Some(0x0a0b_0c0d));
@@ -476,6 +621,10 @@ mod interface_tests {
         over[0..4].copy_from_slice(&INTERFACES_VERSION.to_le_bytes());
         over[4..8].copy_from_slice(&(MAXIMUM_INTERFACES as u32 + 1).to_le_bytes());
         assert_eq!(decode_interfaces(&over), Err(Error::BadField(4)));
+        // The same count past the maximum is refused under descriptor version 1 as well.
+        let mut over_one = over;
+        over_one[0..4].copy_from_slice(&INTERFACES_VERSION_ONE.to_le_bytes());
+        assert_eq!(decode_interfaces(&over_one), Err(Error::BadField(4)));
     }
 
     /// **One list, one encoding**: each byte the layout fixes is checked, and so is the order.
@@ -487,7 +636,9 @@ mod interface_tests {
             d[at] = b;
             decode_interfaces(&d).err()
         };
-        assert_eq!(refused(0, 2), Some(Error::UnknownVersion));
+        assert_eq!(refused(0, 3), Some(Error::UnknownVersion));
+        assert_eq!(refused(0, 0), Some(Error::UnknownVersion));
+        assert_eq!(refused(1, 1), Some(Error::UnknownVersion));
         assert_eq!(refused(4, 2), Some(Error::WrongLength));
         assert_eq!(
             refused(5, 1),
@@ -536,41 +687,167 @@ mod interface_tests {
         assert_eq!(decode_interfaces(&b[20..]).unwrap().version_of(4), Some(7));
     }
 
-    /// **The spawn-time check**: a program that declares the version the
-    /// host serves is accepted, one that declares another is refused with both numbers, and one
-    /// that says nothing about the interface is accepted. Either side of the served version
-    /// refuses, so an older program is not read as compatible with a newer host.
+    /// **The version pair is two halves of one word**, breaking part high, and the word orders
+    /// versions as numbers do.
     #[test]
-    fn a_declared_version_must_be_the_one_served() {
-        let bytes: [u8; descriptor_bytes(3)] = encode_interfaces(&LIST);
+    fn a_pair_is_two_halves_of_one_word() {
+        let pair = InterfaceVersion::new(0x0102, 0x0304);
+        assert_eq!(pair.word(), 0x0102_0304);
+        assert_eq!(InterfaceVersion::from_word(0x0102_0304), pair);
+        assert_eq!(InterfaceVersion::from_word(0), InterfaceVersion::new(0, 0));
+        assert_eq!(
+            InterfaceVersion::from_word(u32::MAX),
+            InterfaceVersion::new(u16::MAX, u16::MAX)
+        );
+        assert_eq!(InterfaceVersion::new(u16::MAX, 0).word(), 0xffff_0000);
+        assert_eq!(InterfaceVersion::new(0, u16::MAX).word(), 0x0000_ffff);
+        assert!(InterfaceVersion::new(1, 0).word() > InterfaceVersion::new(0, u16::MAX).word());
+    }
+
+    /// **The comparison edges**: the breaking part must be equal, and the additions part must be
+    /// at most the provider's. Each edge is tried one step either side.
+    #[test]
+    fn a_pair_is_served_when_breaking_matches_and_additions_do_not_exceed() {
+        let served = |program: (u16, u16), host: (u16, u16)| {
+            InterfaceVersion::new(program.0, program.1)
+                .is_served_by(InterfaceVersion::new(host.0, host.1))
+        };
+        assert!(served((2, 5), (2, 5)), "equal");
+        assert!(served((2, 4), (2, 5)), "fewer additions");
+        assert!(served((2, 0), (2, 0)), "zero additions");
+        assert!(!served((2, 6), (2, 5)), "more additions than the provider");
+        assert!(!served((1, 5), (2, 5)), "an older breaking part");
+        assert!(!served((3, 5), (2, 5)), "a newer breaking part");
+        assert!(
+            !served((1, 0), (2, 9)),
+            "fewer additions never excuse an older breaking part"
+        );
+        assert!(
+            !served((3, 0), (2, 9)),
+            "fewer additions never excuse a newer breaking part"
+        );
+        assert!(
+            served((u16::MAX, u16::MAX), (u16::MAX, u16::MAX)),
+            "the largest pair"
+        );
+        assert!(served((0, 0), (0, u16::MAX)));
+        assert!(!served((0, u16::MAX), (0, u16::MAX - 1)));
+        assert!(!served((u16::MAX, 0), (0, 0)));
+    }
+
+    /// **A descriptor version 2 list checks by the pair**: a host at a later additions part serves
+    /// the program, a host at an earlier one or another breaking part refuses it with both words.
+    #[test]
+    fn a_version_two_entry_checks_by_the_pair() {
+        let program = InterfaceVersion::new(2, 5).word();
+        let bytes: [u8; descriptor_bytes(1)] = encode_interfaces(&[DeclaredInterface {
+            id: 4,
+            version: program,
+        }]);
         let list = decode_interfaces(&bytes).unwrap();
-        assert_eq!(list.check_served(4, 7), Ok(()));
-        let refused = |served| list.check_served(4, served);
-        assert_eq!(
-            refused(8),
+        assert_eq!(list.descriptor_version(), INTERFACES_VERSION);
+        let check =
+            |host: (u16, u16)| list.check_served(4, InterfaceVersion::new(host.0, host.1).word());
+        assert_eq!(check((2, 5)), Ok(()));
+        assert_eq!(check((2, 6)), Ok(()));
+        assert_eq!(check((2, u16::MAX)), Ok(()));
+        let refusal = |host: (u16, u16)| {
             Err(Refusal {
                 interface: 4,
-                declared: 7,
-                served: 8
+                declared: program,
+                served: InterfaceVersion::new(host.0, host.1).word(),
             })
-        );
+        };
+        assert_eq!(check((2, 4)), refusal((2, 4)));
+        assert_eq!(check((1, 9)), refusal((1, 9)));
+        assert_eq!(check((3, 0)), refusal((3, 0)));
         assert_eq!(
-            refused(6),
-            Err(Refusal {
-                interface: 4,
-                declared: 7,
-                served: 6
-            })
-        );
-        assert_eq!(
-            list.check_served(2, 99),
+            list.check_served(5, 0),
             Ok(()),
             "no entry, nothing to refuse"
         );
-        let empty: [u8; descriptor_bytes(0)] = encode_interfaces(&[]);
+    }
+
+    /// **A descriptor version 1 list is still read, and still checks by equality**: either side of
+    /// the served word refuses, even where the pair rule would accept. The same words under
+    /// version 2 are served.
+    #[test]
+    fn a_version_one_entry_checks_by_equality() {
+        let entries = [DeclaredInterface { id: 4, version: 7 }];
+        let one: [u8; descriptor_bytes(1)] =
+            encode_interfaces_version(INTERFACES_VERSION_ONE, &entries);
+        assert_eq!(&one[..4], &[1, 0, 0, 0]);
+        let list = decode_interfaces(&one).unwrap();
+        assert_eq!(list.descriptor_version(), INTERFACES_VERSION_ONE);
+        assert_eq!(list.version_of(4), Some(7));
+        assert_eq!(list.check_served(4, 7), Ok(()));
+        let refusal = |served| {
+            Err(Refusal {
+                interface: 4,
+                declared: 7,
+                served,
+            })
+        };
         assert_eq!(
-            decode_interfaces(&empty).unwrap().check_served(1, 1),
-            Ok(())
+            list.check_served(4, 8),
+            refusal(8),
+            "a larger word is not served"
         );
+        assert_eq!(list.check_served(4, 6), refusal(6));
+        assert_eq!(list.check_served(4, 0x0001_0007), refusal(0x0001_0007));
+        assert_eq!(
+            list.check_served(5, 99),
+            Ok(()),
+            "no entry, nothing to refuse"
+        );
+
+        let two: [u8; descriptor_bytes(1)] = encode_interfaces(&entries);
+        assert_eq!(
+            decode_interfaces(&two).unwrap().check_served(4, 8),
+            Ok(()),
+            "the pair rule serves what equality refuses"
+        );
+        // The two descriptors differ in the first word and nowhere else.
+        assert_eq!(&one[4..], &two[4..]);
+        assert_eq!(&two[..4], &[2, 0, 0, 0]);
+    }
+
+    /// **A whole version 1 list and its empty form both decode**, and the encoder refuses a
+    /// descriptor version it does not write.
+    #[test]
+    fn the_reader_keeps_descriptor_version_one() {
+        let empty_one = [1, 0, 0, 0, 0, 0, 0, 0];
+        let empty_two = [2, 0, 0, 0, 0, 0, 0, 0];
+        assert!(decode_interfaces(&empty_one).unwrap().is_empty());
+        assert!(decode_interfaces(&empty_two).unwrap().is_empty());
+        assert_eq!(
+            decode_interfaces(&empty_one).unwrap().descriptor_version(),
+            1
+        );
+        assert_eq!(
+            decode_interfaces(&empty_two).unwrap().descriptor_version(),
+            2
+        );
+        assert_eq!(
+            decode_interfaces(&[3, 0, 0, 0, 0, 0, 0, 0]),
+            Err(Error::UnknownVersion)
+        );
+    }
+
+    /// **The encoder refuses a descriptor version it does not write.**
+    #[test]
+    #[should_panic(expected = "descriptor version")]
+    fn an_unknown_descriptor_version_is_not_encoded() {
+        let _: [u8; descriptor_bytes(0)] = encode_interfaces_version(3, &[]);
+    }
+
+    /// **An absent entry passes under both descriptor versions**, and an empty list passes.
+    #[test]
+    fn an_absent_entry_passes_under_both_versions() {
+        for version in [INTERFACES_VERSION_ONE, INTERFACES_VERSION] {
+            let empty: [u8; descriptor_bytes(0)] = encode_interfaces_version(version, &[]);
+            let list = decode_interfaces(&empty).unwrap();
+            assert_eq!(list.check_served(1, 1), Ok(()));
+        }
     }
 }

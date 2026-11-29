@@ -16,19 +16,32 @@ nothing, and the host spawns it without a check.
 ## The note
 
 The note has type `4` (`INTERFACES`). Its descriptor is little-endian: a version word
-(`INTERFACES_VERSION`, 1), a count word, then `count` records of `INTERFACE_RECORD_BYTES` (12)
-bytes. Each record is an interface id (`u64`, strictly ascending) and that interface's version
-(`u32`). One list has one encoding. The decoder refuses a count past `MAXIMUM_INTERFACES` (64). This
+(`INTERFACES_VERSION`, 2; the reader also accepts `INTERFACES_VERSION_ONE`, 1), a count word, then
+`count` records of `INTERFACE_RECORD_BYTES` (12) bytes. Each record is an interface id (`u64`,
+strictly ascending) and that interface's version (`u32`). One list has one encoding. The decoder refuses a count past `MAXIMUM_INTERFACES` (64). This
 crate's own interface id is 21 (`INTERFACE_ID`).
 
-- Write with `encode_interfaces`, which is `const` and refuses an unsorted or repeated list, so in
-  a constant that is a compile error.
+### The version pair
+
+In descriptor version 2 a record's version is a pair of two 16-bit halves in one `u32`, the
+breaking part in the high half and the additions part in the low half (`InterfaceVersion`). The
+breaking part changes when a change can break a program built against an older version. The
+additions part counts changes that only add. A host serves a program when the breaking parts are
+equal and the program's additions part is at most the host's. In descriptor version 1 the record's
+version is one plain number, and the host serves a program only when the two are equal.
+
+- Write with `encode_interfaces`, which is `const`, writes descriptor version 2 and refuses an
+  unsorted or repeated list, so in a constant that is a compile error. `encode_interfaces_version`
+  writes either descriptor version.
 - Declare with `carry_interfaces!`, one line at module scope. It places an `InterfacesNote` in the
   manifest note section.
 - Read with `decode_interfaces`, which returns `Interfaces` or an `Error`
   (`NoVersion`, `UnknownVersion`, `WrongLength`, `BadField`) and never panics.
-- Check with `Interfaces::check_served`. A matching version, an absent entry and an absent note all
-  pass. Any other version returns a `Refusal` that names the declared and the served version.
+- Read the descriptor version with `Interfaces::descriptor_version`.
+- Check with `Interfaces::check_served`. A served version, an absent entry and an absent note all
+  pass. Under descriptor version 2 the pair rule above decides. Under descriptor version 1 only an
+  equal version passes. Any other version returns a `Refusal` that names the declared and the
+  served word.
 
 ## EXAMPLES
 
@@ -72,9 +85,10 @@ Three Kani harnesses in `src/lib.rs` prove the codec. Each has a falsification p
 |---|---|
 | `interface_verification::an_encoded_interface_list_decodes_back_to_itself` | a list round-trips |
 | `interface_verification::a_decoded_interface_list_encodes_back_to_its_bytes` | one list has one encoding |
+| `interface_verification::a_version_is_served_when_breaking_parts_match_and_additions_do_not_exceed` | the pair rule, for any two words |
 | `interface_verification::decode_interfaces_never_panics` | any bytes give a list or an `Error` |
 
-Unit tests cover the whole-note layout and the served-version check.
+Unit tests cover the whole-note layout, both descriptor versions and the edges of the pair comparison.
 
 ## Building and testing
 
@@ -115,7 +129,7 @@ The failing run prints `VERIFICATION:- FAILED` and `cargo kani` exits 1.
 ### Fuzzing
 
 The `fuzz/` crate feeds arbitrary bytes to `decode_interfaces` and checks that an accepted list
-encodes back to the same bytes and that `version_of` and `check_served` agree with its records. It
+encodes back to the same bytes under its own descriptor version and that `version_of` and `check_served` agree with its records. It
 needs nightly and `cargo install --locked cargo-fuzz --version 0.13.2`:
 
 ```sh
