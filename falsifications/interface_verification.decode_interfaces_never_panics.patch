@@ -12,12 +12,13 @@ slice shorter than four bytes.
 diff --git a/src/lib.rs b/src/lib.rs
 --- a/src/lib.rs
 +++ b/src/lib.rs
-@@ -211,7 +211,7 @@
+@@ -321,8 +321,8 @@
  /// assert!(decode_interfaces(&[1, 0, 0, 0, 0, 0, 0, 0]).unwrap().is_empty());
  /// ```
  pub fn decode_interfaces(d: &[u8]) -> Result<Interfaces<'_>, Error> {
 -    let version = d.get(..4).ok_or(Error::NoVersion)?;
 +    let version = &d[..4];
-     if u32::from_le_bytes([version[0], version[1], version[2], version[3]]) != INTERFACES_VERSION {
+     let descriptor_version = u32::from_le_bytes([version[0], version[1], version[2], version[3]]);
+     if descriptor_version != INTERFACES_VERSION_ONE && descriptor_version != INTERFACES_VERSION {
          return Err(Error::UnknownVersion);
      }
