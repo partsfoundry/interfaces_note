@@ -12,6 +12,10 @@ sentence beside it.
   names, all provisional: `InterfaceVersion`, `INTERFACES_VERSION_ONE`,
   `encode_interfaces_version`, `Interfaces::descriptor_version`. `INTERFACES_VERSION` is now 2, and
   `check_served` follows the descriptor version of the list it reads.
+- Make the bytes of `InterfacesNote` private, so only `InterfacesNote::of` builds one. Read them
+  with the new `InterfacesNote::as_bytes`. `of` takes only the note length `N` and works out the
+  descriptor length itself. `carry_interfaces!` calls it with no turbofish. The bytes are the same
+  as before.
 
 ## BUGS
 

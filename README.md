@@ -34,7 +34,7 @@ version is one plain number, and the host serves a program only when the two are
   unsorted or repeated list, so in a constant that is a compile error. `encode_interfaces_version`
   writes either descriptor version.
 - Declare with `carry_interfaces!`, one line at module scope. It places an `InterfacesNote` in the
-  manifest note section.
+  manifest note section. Read its bytes with `InterfacesNote::as_bytes`.
 - Read with `decode_interfaces`, which returns `Interfaces` or an `Error`
   (`NoVersion`, `UnknownVersion`, `WrongLength`, `BadField`) and never panics.
 - Read the descriptor version with `Interfaces::descriptor_version`.

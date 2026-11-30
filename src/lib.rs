@@ -225,8 +225,20 @@ pub const fn encode_interfaces_version<const LEN: usize>(
         "LEN must be descriptor_bytes(list.len())"
     );
     let mut out = [0u8; LEN];
-    put4(&mut out, 0, descriptor_version.to_le_bytes());
-    put4(&mut out, 4, (list.len() as u32).to_le_bytes());
+    write_descriptor(&mut out, 0, descriptor_version, list);
+    out
+}
+
+/// Write the descriptor for `list` into `out` at `at`. The caller checked the version, the count and
+/// that `out` has room for [`descriptor_bytes`] there.
+const fn write_descriptor(
+    out: &mut [u8],
+    at: usize,
+    descriptor_version: u32,
+    list: &[DeclaredInterface],
+) {
+    put4(out, at, descriptor_version.to_le_bytes());
+    put4(out, at + 4, (list.len() as u32).to_le_bytes());
     let mut i = 0;
     while i < list.len() {
         if i > 0 {
@@ -235,14 +247,13 @@ pub const fn encode_interfaces_version<const LEN: usize>(
                 "interface ids strictly ascend, each once"
             );
         }
-        let at = 8 + i * INTERFACE_RECORD_BYTES;
+        let at = at + 8 + i * INTERFACE_RECORD_BYTES;
         let id = list[i].id.to_le_bytes();
-        put4(&mut out, at, [id[0], id[1], id[2], id[3]]);
-        put4(&mut out, at + 4, [id[4], id[5], id[6], id[7]]);
-        put4(&mut out, at + 8, list[i].version.to_le_bytes());
+        put4(out, at, [id[0], id[1], id[2], id[3]]);
+        put4(out, at + 4, [id[4], id[5], id[6], id[7]]);
+        put4(out, at + 8, list[i].version.to_le_bytes());
         i += 1;
     }
-    out
 }
 
 /// **A decoded interface list**: a view of the descriptor [`decode_interfaces`] checked whole.
@@ -409,33 +420,52 @@ pub const fn note_bytes(count: usize) -> usize {
 }
 
 /// **A whole [`INTERFACES`] note**, what [`carry_interfaces!`] places. `N` is
-/// [`note_bytes`] of the list.
+/// [`note_bytes`] of the list. The bytes are private, so only [`InterfacesNote::of`] makes one;
+/// read them with [`InterfacesNote::as_bytes`].
 #[repr(C, align(4))]
-pub struct InterfacesNote<const N: usize>(pub [u8; N]);
+pub struct InterfacesNote<const N: usize>([u8; N]);
 
 impl<const N: usize> InterfacesNote<N> {
-    /// The note declaring `list`.
-    pub const fn of<const LEN: usize>(list: &[DeclaredInterface]) -> Self {
+    /// The note declaring `list`. It panics, a compile error in a constant, on an `N` that is not
+    /// [`note_bytes`] of the list, and on everything [`encode_interfaces`] panics on.
+    ///
+    /// ```
+    /// use interfaces_note::{DeclaredInterface, InterfacesNote, note_bytes};
+    /// const NOTE: InterfacesNote<{ note_bytes(1) }> =
+    ///     InterfacesNote::of(&[DeclaredInterface { id: 4, version: 7 }]);
+    /// assert_eq!(NOTE.as_bytes().len(), note_bytes(1));
+    /// ```
+    pub const fn of(list: &[DeclaredInterface]) -> Self {
         assert!(
             N == note_bytes(list.len()),
             "N must be note_bytes(list.len())"
         );
+        assert!(
+            list.len() <= MAXIMUM_INTERFACES,
+            "an interface list holds at most 64 entries"
+        );
+        let descriptor = N - HEADER_BYTES - NAME_FIELD_BYTES;
         let mut out = [0u8; N];
         put4(&mut out, 0, ((OWNER.len() + 1) as u32).to_le_bytes());
-        put4(&mut out, 4, (LEN as u32).to_le_bytes());
+        put4(&mut out, 4, (descriptor as u32).to_le_bytes());
         put4(&mut out, 8, INTERFACES.to_le_bytes());
         put4(
             &mut out,
             HEADER_BYTES,
             [OWNER[0], OWNER[1], OWNER[2], OWNER[3]],
         );
-        let d: [u8; LEN] = encode_interfaces(list);
-        let mut i = 0;
-        while i < LEN {
-            out[HEADER_BYTES + NAME_FIELD_BYTES + i] = d[i];
-            i += 1;
-        }
+        write_descriptor(
+            &mut out,
+            HEADER_BYTES + NAME_FIELD_BYTES,
+            INTERFACES_VERSION,
+            list,
+        );
         Self(out)
+    }
+
+    /// The note's bytes, as a loader reads them.
+    pub const fn as_bytes(&self) -> &[u8; N] {
+        &self.0
     }
 }
 
@@ -459,7 +489,7 @@ macro_rules! carry_interfaces {
         #[unsafe(link_section = ".note.nife.manifest")] // wire literal
         static CARRIED_INTERFACES_NOTE: $crate::InterfacesNote<
             { $crate::note_bytes($list.len()) },
-        > = $crate::InterfacesNote::of::<{ $crate::descriptor_bytes($list.len()) }>($list);
+        > = $crate::InterfacesNote::of($list);
     };
 }
 
@@ -676,8 +706,8 @@ mod interface_tests {
     #[test]
     fn a_whole_note_carries_its_header_and_descriptor() {
         const N: usize = note_bytes(3);
-        let note = InterfacesNote::<N>::of::<{ descriptor_bytes(3) }>(&LIST);
-        let b = note.0;
+        let note = InterfacesNote::<N>::of(&LIST);
+        let b = *note.as_bytes();
         assert_eq!(&b[..4], &5u32.to_le_bytes());
         assert_eq!(&b[4..8], &(descriptor_bytes(3) as u32).to_le_bytes());
         assert_eq!(&b[8..12], &INTERFACES.to_le_bytes());
