@@ -480,12 +480,29 @@ impl<const N: usize> InterfacesNote<N> {
 /// ]);
 /// ```
 ///
-/// An unsorted list is a compile error. The static it declares is named `CARRIED_INTERFACES_NOTE`,
-/// so a program carries one list.
+/// An unsorted list is a compile error. A program calls this macro once, in its root, and a library
+/// never calls it. The static it declares is named `CARRIED_INTERFACES_NOTE` and exports the
+/// provisional symbol `carried_interfaces_note`, so a second call anywhere in a program is a
+/// duplicate symbol, refused when the program is built or linked:
+///
+/// ```compile_fail
+/// mod first {
+///     interfaces_note::carry_interfaces!(&[
+///         interfaces_note::DeclaredInterface { id: 1, version: 1 },
+///     ]);
+/// }
+/// mod second {
+///     interfaces_note::carry_interfaces!(&[
+///         interfaces_note::DeclaredInterface { id: 2, version: 1 },
+///     ]);
+/// }
+/// fn main() {}
+/// ```
 #[macro_export]
 macro_rules! carry_interfaces {
     ($list:expr) => {
         #[used]
+        #[unsafe(export_name = "carried_interfaces_note")] // provisional symbol name
         #[unsafe(link_section = ".note.nife.manifest")] // wire literal
         static CARRIED_INTERFACES_NOTE: $crate::InterfacesNote<
             { $crate::note_bytes($list.len()) },

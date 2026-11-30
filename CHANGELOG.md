@@ -16,6 +16,9 @@ sentence beside it.
   with the new `InterfacesNote::as_bytes`. `of` takes only the note length `N` and works out the
   descriptor length itself. `carry_interfaces!` calls it with no turbofish. The bytes are the same
   as before.
+- Give the static that `carry_interfaces!` declares an exported symbol, `carried_interfaces_note`
+  (provisional). A program now carries one interface list, because a second call is a duplicate
+  symbol that the build refuses. A program calls the macro once, and a library never does.
 
 ## BUGS
 
