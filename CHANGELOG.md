@@ -19,6 +19,12 @@ sentence beside it.
 - Give the static that `carry_interfaces!` declares an exported symbol, `carried_interfaces_note`
   (provisional). A program now carries one interface list, because a second call is a duplicate
   symbol that the build refuses. A program calls the macro once, and a library never does.
+- Follow the library error convention (ruled 2026-11-26). `Error` is `#[non_exhaustive]`, and
+  `BadField(usize)`, which held two causes, becomes two variants with a named `offset`:
+  `TooManyInterfaces` for a count past `MAXIMUM_INTERFACES` and `IdsNotAscending` for ids out of
+  order (both names provisional). `Refusal` is `#[non_exhaustive]`, so a caller reads its fields
+  and no longer builds one. Both types implement `Display` and `core::error::Error`, and
+  `decode_interfaces` and `check_served` list what they return under `# Errors`.
 
 ## BUGS
 

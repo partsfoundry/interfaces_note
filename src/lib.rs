@@ -53,8 +53,10 @@ const NAME_FIELD_BYTES: usize = 8;
 /// The note's three header words.
 const HEADER_BYTES: usize = 12;
 
-/// Why a descriptor was refused.
+/// Why a descriptor was refused. A later descriptor version may add a cause, so a match on it
+/// needs a wildcard arm.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[non_exhaustive]
 pub enum Error {
     /// Fewer than four bytes, so not even a version.
     NoVersion,
@@ -63,10 +65,41 @@ pub enum Error {
     /// A descriptor that is not exactly as long as its count says: cut short, or with bytes after
     /// the last record.
     WrongLength,
-    /// A field holds a value outside its range, or ids that do not strictly ascend. The offset is
-    /// the first such byte.
-    BadField(usize),
+    /// The count word holds more than [`MAXIMUM_INTERFACES`].
+    #[non_exhaustive]
+    TooManyInterfaces {
+        /// The byte offset of the count word in the descriptor.
+        offset: usize,
+    },
+    /// A record's id is not greater than the id before it: the ids do not strictly ascend.
+    #[non_exhaustive]
+    IdsNotAscending {
+        /// The byte offset in the descriptor of the record whose id is out of order.
+        offset: usize,
+    },
 }
+
+impl core::fmt::Display for Error {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Error::NoVersion => f.write_str("interfaces descriptor too short to hold a version"),
+            Error::UnknownVersion => f.write_str("unknown interfaces descriptor version"),
+            Error::WrongLength => {
+                f.write_str("interfaces descriptor length disagrees with its count")
+            }
+            Error::TooManyInterfaces { offset } => write!(
+                f,
+                "interfaces count at byte {offset} exceeds {MAXIMUM_INTERFACES}"
+            ),
+            Error::IdsNotAscending { offset } => write!(
+                f,
+                "interface id at byte {offset} does not ascend from the one before"
+            ),
+        }
+    }
+}
+
+impl core::error::Error for Error {}
 
 /// Four bytes at `at`, in order. `const` because a note is built at compile time.
 const fn put4(out: &mut [u8], at: usize, v: [u8; 4]) {
@@ -317,6 +350,14 @@ fn record(r: &[u8]) -> DeclaredInterface {
 /// [`MAXIMUM_INTERFACES`] or one that disagrees with the length, and ids that do not strictly
 /// ascend all refuse, so no second spelling of a list decodes.
 ///
+/// # Errors
+///
+/// - [`Error::NoVersion`] when `d` is shorter than the version word.
+/// - [`Error::UnknownVersion`] when the version word is neither 1 nor 2.
+/// - [`Error::TooManyInterfaces`] when the count is past [`MAXIMUM_INTERFACES`].
+/// - [`Error::WrongLength`] when `d` is not exactly as long as its count says.
+/// - [`Error::IdsNotAscending`] when a record's id does not exceed the one before it.
+///
 /// # Examples
 ///
 /// ```
@@ -334,7 +375,7 @@ pub fn decode_interfaces(d: &[u8]) -> Result<Interfaces<'_>, Error> {
     let count = d.get(4..8).ok_or(Error::WrongLength)?;
     let count = u32::from_le_bytes([count[0], count[1], count[2], count[3]]) as usize;
     if count > MAXIMUM_INTERFACES {
-        return Err(Error::BadField(4));
+        return Err(Error::TooManyInterfaces { offset: 4 });
     }
     if d.len() != descriptor_bytes(count) {
         return Err(Error::WrongLength);
@@ -344,7 +385,7 @@ pub fn decode_interfaces(d: &[u8]) -> Result<Interfaces<'_>, Error> {
         let at = 8 + i * INTERFACE_RECORD_BYTES;
         let id = record(&d[at..at + INTERFACE_RECORD_BYTES]).id;
         if previous.is_some_and(|p| p >= id) {
-            return Err(Error::BadField(at));
+            return Err(Error::IdsNotAscending { offset: at });
         }
         previous = Some(id);
     }
@@ -357,7 +398,11 @@ pub fn decode_interfaces(d: &[u8]) -> Result<Interfaces<'_>, Error> {
 /// **A program was built against a version of an interface that its host does not serve**, with
 /// both sides: what the program declared and what the host serves. The host refuses a spawn with
 /// it, so the refusal names both.
+///
+/// The fields stay readable. The struct is `#[non_exhaustive]`, so only this crate builds one and a
+/// later field breaks no caller; a pattern on it needs `..`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[non_exhaustive]
 pub struct Refusal {
     /// The interface's `INTERFACE_ID`.
     pub interface: u64,
@@ -366,6 +411,18 @@ pub struct Refusal {
     /// The version the host serves.
     pub served: u32,
 }
+
+impl core::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(
+            f,
+            "interface {} declared at version {:#x}, which a host at version {:#x} does not serve",
+            self.interface, self.declared, self.served
+        )
+    }
+}
+
+impl core::error::Error for Refusal {}
 
 impl Interfaces<'_> {
     /// **Whether this list's entry for `interface` is a version the host serves.** `served` is the
@@ -377,6 +434,13 @@ impl Interfaces<'_> {
     /// - Descriptor version 1: equality. Either side of `served` refuses.
     /// - Descriptor version 2: both words are [`InterfaceVersion`] pairs. The breaking parts must be
     ///   equal, and the program's additions part must be at most the host's.
+    ///
+    /// # Errors
+    ///
+    /// [`Refusal`] when the list declares `interface` at a version a host at `served` does not
+    /// serve.
+    ///
+    /// # Examples
     ///
     /// ```
     /// use interfaces_note::{DeclaredInterface, decode_interfaces, encode_interfaces, descriptor_bytes};
@@ -667,11 +731,17 @@ mod interface_tests {
         over[..bytes.len()].copy_from_slice(&bytes);
         over[0..4].copy_from_slice(&INTERFACES_VERSION.to_le_bytes());
         over[4..8].copy_from_slice(&(MAXIMUM_INTERFACES as u32 + 1).to_le_bytes());
-        assert_eq!(decode_interfaces(&over), Err(Error::BadField(4)));
+        assert_eq!(
+            decode_interfaces(&over),
+            Err(Error::TooManyInterfaces { offset: 4 })
+        );
         // The same count past the maximum is refused under descriptor version 1 as well.
         let mut over_one = over;
         over_one[0..4].copy_from_slice(&INTERFACES_VERSION_ONE.to_le_bytes());
-        assert_eq!(decode_interfaces(&over_one), Err(Error::BadField(4)));
+        assert_eq!(
+            decode_interfaces(&over_one),
+            Err(Error::TooManyInterfaces { offset: 4 })
+        );
     }
 
     /// **One list, one encoding**: each byte the layout fixes is checked, and so is the order.
@@ -689,23 +759,72 @@ mod interface_tests {
         assert_eq!(refused(4, 2), Some(Error::WrongLength));
         assert_eq!(
             refused(5, 1),
-            Some(Error::BadField(4)),
+            Some(Error::TooManyInterfaces { offset: 4 }),
             "a count past the maximum"
         );
         // The first two records swapped, and the first one repeated: every byte valid, the order not.
         let mut swapped = good;
         swapped.copy_within(8 + 12..8 + 24, 8);
         swapped[8 + 12..8 + 24].copy_from_slice(&good[8..8 + 12]);
-        assert_eq!(decode_interfaces(&swapped), Err(Error::BadField(8 + 12)));
+        assert_eq!(
+            decode_interfaces(&swapped),
+            Err(Error::IdsNotAscending { offset: 8 + 12 })
+        );
         let mut twice = good;
         twice.copy_within(8..8 + 12, 8 + 12);
-        assert_eq!(decode_interfaces(&twice), Err(Error::BadField(8 + 12)));
+        assert_eq!(
+            decode_interfaces(&twice),
+            Err(Error::IdsNotAscending { offset: 8 + 12 })
+        );
         assert_eq!(decode_interfaces(&good[..3]), Err(Error::NoVersion));
         assert_eq!(decode_interfaces(&good[..6]), Err(Error::WrongLength));
         assert_eq!(
             decode_interfaces(&good[..good.len() - 1]),
             Err(Error::WrongLength)
         );
+    }
+
+    /// **Both refusals print one lower-case line with no closing period**, and each is a
+    /// `core::error::Error` with no source.
+    #[test]
+    fn the_refusals_print_themselves() {
+        use std::string::ToString;
+        let errors = [
+            (
+                Error::NoVersion,
+                "interfaces descriptor too short to hold a version",
+            ),
+            (
+                Error::UnknownVersion,
+                "unknown interfaces descriptor version",
+            ),
+            (
+                Error::WrongLength,
+                "interfaces descriptor length disagrees with its count",
+            ),
+            (
+                Error::TooManyInterfaces { offset: 4 },
+                "interfaces count at byte 4 exceeds 64",
+            ),
+            (
+                Error::IdsNotAscending { offset: 20 },
+                "interface id at byte 20 does not ascend from the one before",
+            ),
+        ];
+        for (error, message) in errors {
+            assert_eq!(error.to_string(), message);
+            assert!(core::error::Error::source(&error).is_none());
+        }
+        let refusal = Refusal {
+            interface: 4,
+            declared: 7,
+            served: 0x0001_0007,
+        };
+        assert_eq!(
+            refusal.to_string(),
+            "interface 4 declared at version 0x7, which a host at version 0x10007 does not serve"
+        );
+        assert!(core::error::Error::source(&refusal).is_none());
     }
 
     /// **The encoder refuses an unsorted or repeated list**, which in a constant is a compile error.

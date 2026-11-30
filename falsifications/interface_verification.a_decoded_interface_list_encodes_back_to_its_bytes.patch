@@ -14,12 +14,12 @@ with equal ids.
 diff --git a/src/lib.rs b/src/lib.rs
 --- a/src/lib.rs
 +++ b/src/lib.rs
-@@ -227,7 +227,7 @@
+@@ -384,7 +384,7 @@ pub fn decode_interfaces(d: &[u8]) -> Re
      for i in 0..count {
          let at = 8 + i * INTERFACE_RECORD_BYTES;
          let id = record(&d[at..at + INTERFACE_RECORD_BYTES]).id;
 -        if previous.is_some_and(|p| p >= id) {
 +        if previous.is_some_and(|p| p > id) {
-             return Err(Error::BadField(at));
+             return Err(Error::IdsNotAscending { offset: at });
          }
          previous = Some(id);
