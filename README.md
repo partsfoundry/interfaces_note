@@ -35,20 +35,22 @@ version is one plain number, and the host serves a program only when the two are
   writes either descriptor version.
 - Declare with `carry_interfaces!`, one line at module scope. It places an `InterfacesNote` in the
   manifest note section. Read its bytes with `InterfacesNote::as_bytes`.
-- Read with `decode_interfaces`, which returns `Interfaces` or an `Error`
-  (`NoVersion`, `UnknownVersion`, `WrongLength`, `BadField`) and never panics.
+- Read with `decode_interfaces`, which returns `Interfaces` or an `Error` and never panics. `Error`
+  has one variant per cause: `NoVersion`, `UnknownVersion`, `WrongLength`, and
+  `TooManyInterfaces` and `IdsNotAscending`, which name the byte `offset` of the field they
+  refuse. It is `#[non_exhaustive]`, so a match on it needs a wildcard arm.
 - Read the descriptor version with `Interfaces::descriptor_version`.
 - Check with `Interfaces::check_served`. A served version, an absent entry and an absent note all
   pass. Under descriptor version 2 the pair rule above decides. Under descriptor version 1 only an
   equal version passes. Any other version returns a `Refusal` that names the declared and the
-  served word.
+  served word. Its fields are public to read, and it is `#[non_exhaustive]`, so only this crate
+  builds one.
+- Both `Error` and `Refusal` implement `Display` and `core::error::Error`.
 
 ## EXAMPLES
 
 ```rust
-use interfaces_note::{
-    DeclaredInterface, Refusal, decode_interfaces, descriptor_bytes, encode_interfaces,
-};
+use interfaces_note::{DeclaredInterface, decode_interfaces, descriptor_bytes, encode_interfaces};
 
 const LIST: [DeclaredInterface; 2] = [
     DeclaredInterface { id: 4, version: 7 },
@@ -60,10 +62,9 @@ let list = decode_interfaces(&bytes).unwrap();
 assert_eq!(list.version_of(4), Some(7));
 assert_eq!(list.check_served(4, 7), Ok(()));
 assert_eq!(list.check_served(5, 3), Ok(())); // no entry, nothing to refuse
-assert_eq!(
-    list.check_served(4, 8),
-    Err(Refusal { interface: 4, declared: 7, served: 8 }),
-);
+assert_eq!(list.check_served(4, 8), Ok(())); // a host with more additions serves it
+let refusal = list.check_served(4, 6).unwrap_err();
+assert_eq!((refusal.declared, refusal.served), (7, 6));
 ```
 
 ## What a stranger needs to place and read the note

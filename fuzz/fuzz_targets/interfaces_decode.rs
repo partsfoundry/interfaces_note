@@ -4,7 +4,7 @@
 #![no_main]
 
 use interfaces_note::{
-    DeclaredInterface, INTERFACES_VERSION_ONE, InterfaceVersion, MAXIMUM_INTERFACES, Refusal,
+    DeclaredInterface, INTERFACES_VERSION_ONE, InterfaceVersion, MAXIMUM_INTERFACES,
     decode_interfaces, descriptor_bytes, encode_interfaces_version,
 };
 use libfuzzer_sys::fuzz_target;
@@ -67,14 +67,11 @@ fuzz_target!(|bytes: &[u8]| {
             if expected {
                 assert_eq!(verdict, Ok(()));
             } else {
-                assert_eq!(
-                    verdict,
-                    Err(Refusal {
-                        interface: declared.id,
-                        declared: declared.version,
-                        served
-                    })
-                );
+                // `Refusal` is `#[non_exhaustive]`, so a caller reads its fields and never builds one.
+                let refusal = verdict.expect_err("a version the host does not serve");
+                assert_eq!(refusal.interface, declared.id);
+                assert_eq!(refusal.declared, declared.version);
+                assert_eq!(refusal.served, served);
             }
         }
     }
