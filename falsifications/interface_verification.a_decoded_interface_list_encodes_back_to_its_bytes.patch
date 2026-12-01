@@ -1,6 +1,6 @@
 Falsifies `interfaces_note::interface_verification::a_decoded_interface_list_encodes_back_to_its_bytes`.
 
-The defect: `decode_interfaces` rejects a decreasing id (`p > id`) but lets a
+The defect: `decode_interfaces` rejects a decreasing id (`>`) but lets a
 repeated id through, where the contract is strictly ascending, each once. A list
 with a duplicate then decodes, and re-encoding it trips the encoder's own
 strictly-ascending assertion, so what the decoder accepted is not something the
@@ -10,16 +10,15 @@ Expected to fail: the `interface ids strictly ascend, each once` assertion insid
 `encode_interfaces`, reached from the harness's last line, on any two-entry list
 with equal ids.
 
-
 diff --git a/src/lib.rs b/src/lib.rs
 --- a/src/lib.rs
 +++ b/src/lib.rs
-@@ -384,7 +384,7 @@ pub fn decode_interfaces(d: &[u8]) -> Re
-     for i in 0..count {
-         let at = 8 + i * INTERFACE_RECORD_BYTES;
-         let id = record(&d[at..at + INTERFACE_RECORD_BYTES]).id;
--        if previous.is_some_and(|p| p >= id) {
-+        if previous.is_some_and(|p| p > id) {
-             return Err(Error::IdsNotAscending { offset: at });
-         }
-         previous = Some(id);
+@@ -490,7 +490,7 @@
+     }
+     let mut i = 1;
+     while i < count {
+-        if record_at(records, i - 1).id >= record_at(records, i).id {
++        if record_at(records, i - 1).id > record_at(records, i).id {
+             return Err(Error::IdsNotAscending {
+                 offset: descriptor_bytes(i),
+             });

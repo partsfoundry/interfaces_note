@@ -10,6 +10,7 @@ readme = "README.md"
 keywords = ["no-std", "elf", "note", "versioning"]
 categories = ["no-std", "no-std::no-alloc", "os", "encoding"]
 documentation = "https://docs.rs/interfaces_note"
+include = ["src/**", "README.md", "CHANGELOG.md", "LICENSE-APACHE", "LICENSE-MIT"]
 publish = false     # set to true only in the release that publishes
 
 # The note that declares which interface versions a program was built against. A leaf on purpose:

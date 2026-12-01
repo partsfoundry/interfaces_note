@@ -39,6 +39,8 @@ fuzz_target!(|bytes: &[u8]| {
 
     let list: Vec<DeclaredInterface> = interfaces.iter().collect();
     assert_eq!(list.len(), interfaces.len());
+    assert_eq!(interfaces.iter().len(), interfaces.len());
+    assert!(interfaces.iter().rev().eq(list.iter().rev().copied()));
     assert!(list.windows(2).all(|pair| pair[0].id < pair[1].id));
     let descriptor_version = interfaces.descriptor_version();
     assert_eq!(encode(descriptor_version, &list), bytes);
@@ -67,7 +69,8 @@ fuzz_target!(|bytes: &[u8]| {
             if expected {
                 assert_eq!(verdict, Ok(()));
             } else {
-                // `Refusal` is `#[non_exhaustive]`, so a caller reads its fields and never builds one.
+                // `CheckServedError` is `#[non_exhaustive]`, so a caller reads its fields and
+                // never builds one.
                 let refusal = verdict.expect_err("a version the host does not serve");
                 assert_eq!(refusal.interface, declared.id);
                 assert_eq!(refusal.declared, declared.version);
@@ -75,6 +78,20 @@ fuzz_target!(|bytes: &[u8]| {
             }
         }
     }
+    // The table check agrees with one check per entry: a host that serves each entry at its own
+    // version passes, and a host one addition behind on every entry is refused at the first one.
+    assert_eq!(interfaces.check_served_table(&list), Ok(()));
+    let behind: Vec<DeclaredInterface> = list
+        .iter()
+        .map(|d| DeclaredInterface {
+            id: d.id,
+            version: d.version.wrapping_sub(1),
+        })
+        .collect();
+    let first_refused = behind
+        .iter()
+        .find_map(|host| interfaces.check_served(host.id, host.version).err());
+    assert_eq!(interfaces.check_served_table(&behind).err(), first_refused);
     // An id between or beyond the declared ones is absent, and an absent entry passes.
     for probe in [0, u64::MAX]
         .into_iter()
