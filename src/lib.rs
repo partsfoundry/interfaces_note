@@ -540,9 +540,14 @@ impl<const N: usize> InterfacesNote<N> {
 /// section and `PT_NOTE` a manifest uses:
 ///
 /// ```
+/// # // The section name is an ELF one, and a Mach-O host refuses it, so `cargo test` on macOS
+/// # // builds the example only where the note can exist.
+/// # #[cfg(not(target_vendor = "apple"))]
+/// # mod program_root {
 /// interfaces_note::carry_interfaces!(&[
 ///     interfaces_note::DeclaredInterface { id: 1, version: 1 },
 /// ]);
+/// # }
 /// ```
 ///
 /// An unsorted list is a compile error. A program calls this macro once, in its root, and a library
