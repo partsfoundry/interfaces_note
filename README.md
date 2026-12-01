@@ -11,11 +11,14 @@ version. The host that spawns the program decodes the note and refuses a program
 version of an interface the host serves at another version. `no_std`, no allocator, no dependencies.
 
 The note is a compatibility check and not an authority check. A program with no note declares
-nothing, and the host spawns it without a check.
+nothing, and the host spawns it without a check. The host compares only the interfaces it serves,
+and carries the other entries unread.
 
 ## The note
 
-The note has type `4` (`INTERFACES`). Its descriptor is little-endian: a version word
+The note has type `4` (`INTERFACES`), a type of its own and not a descriptor version, and the
+owner string `OWNER`. The macro places it in the input section `NOTE_SECTION`, which a family of
+manifest notes shares. Its descriptor is little-endian: a version word
 (`INTERFACES_VERSION`, 2; the reader also accepts `INTERFACES_VERSION_ONE`, 1), a count word, then
 `count` records of `INTERFACE_RECORD_BYTES` (12) bytes. Each record is an interface id (`u64`,
 strictly ascending) and that interface's version (`u32`). One list has one encoding. The decoder refuses a count past `MAXIMUM_INTERFACES` (64). This
@@ -35,18 +38,22 @@ version is one plain number, and the host serves a program only when the two are
   writes either descriptor version.
 - Declare with `carry_interfaces!`, one line at module scope. It places an `InterfacesNote` in the
   manifest note section. Read its bytes with `InterfacesNote::as_bytes`.
-- Read with `decode_interfaces`, which returns `Interfaces` or an `Error` and never panics. `Error`
+- Read with `decode_interfaces`, which is `const`, returns `Interfaces` or an `Error` and never panics. `Error`
   has one variant per cause: `NoVersion`, `UnknownVersion`, `WrongLength`, and
   `TooManyInterfaces` and `IdsNotAscending`, which name the byte `offset` of the field they
   refuse. It is `#[non_exhaustive]`, so a match on it needs a wildcard arm.
+- Walk the list with `Interfaces::iter` or `for entry in list`. The iterator, `Iter`, knows its
+  length and walks from either end.
 - Read the descriptor version with `Interfaces::descriptor_version`.
 - Check with `Interfaces::check_served`. A served version and an absent entry pass. A host may
   still refuse a missing note or a missing entry by its own rule, reading the entry with
   `Interfaces::version_of`. Under descriptor version 2 the pair rule above decides. Under descriptor version 1 only an
-  equal version passes. Any other version returns a `Refusal` that names the declared and the
-  served word. Its fields are public to read, and it is `#[non_exhaustive]`, so only this crate
+  equal version passes. Any other version returns a `CheckServedError` that names the declared and
+  the served word. Its fields are public to read, and it is `#[non_exhaustive]`, so only this crate
   builds one.
-- Both `Error` and `Refusal` implement `Display` and `core::error::Error`.
+- Check a host's whole served table in one walk with `Interfaces::check_served_table`, which
+  takes the table in ascending id order and returns the first entry the host does not serve.
+- Both `Error` and `CheckServedError` implement `Display` and `core::error::Error`.
 
 ## EXAMPLES
 
@@ -59,28 +66,56 @@ const LIST: [DeclaredInterface; 2] = [
 ];
 let bytes: [u8; descriptor_bytes(2)] = encode_interfaces(&LIST);
 
-let list = decode_interfaces(&bytes).unwrap();
+let list = decode_interfaces(&bytes)?;
 assert_eq!(list.version_of(4), Some(7));
 assert_eq!(list.check_served(4, 7), Ok(()));
 assert_eq!(list.check_served(5, 3), Ok(())); // no entry, nothing to refuse
 assert_eq!(list.check_served(4, 8), Ok(())); // a host with more additions serves it
-let refusal = list.check_served(4, 6).unwrap_err();
-assert_eq!((refusal.declared, refusal.served), (7, 6));
+let error = list.check_served(4, 6).unwrap_err();
+assert_eq!((error.declared, error.served), (7, 6));
+for entry in list {
+    assert!(LIST.contains(&entry));
+}
+# Ok::<(), interfaces_note::Error>(())
+```
+
+A host decodes the descriptor once and checks it against its own table, in ascending id order,
+refusing a descriptor that does not decode and an entry it does not serve:
+
+```rust
+use interfaces_note::{DeclaredInterface, decode_interfaces};
+
+fn check(descriptor: &[u8], served: &[DeclaredInterface]) -> Result<(), Box<dyn core::error::Error>> {
+    decode_interfaces(descriptor)?.check_served_table(served)?;
+    Ok(())
+}
+
+const SERVED: [DeclaredInterface; 2] = [
+    DeclaredInterface { id: 4, version: 7 },
+    DeclaredInterface { id: 9, version: 1 },
+];
+assert!(check(&[2, 0, 0, 0, 0, 0, 0, 0], &SERVED).is_ok());
+assert!(check(&[9, 0, 0, 0, 0, 0, 0, 0], &SERVED).is_err());
 ```
 
 ## What a stranger needs to place and read the note
 
 - Every word is little-endian, whatever the target's byte order. An ELF note's own header is in the
-  file's byte order, so a big-endian file would carry a header this crate does not write.
+  file's byte order, so a big-endian file would carry a header this crate does not write, and the
+  macro refuses to compile for a big-endian target.
 - The linker must keep the section. The link script has to `KEEP` the input section the macro names
   into an output section inside a `PT_NOTE` segment, and that segment has to lie in a readable
   `PT_LOAD`. A link script that drops it leaves the program with no note.
 - The note's owner string names the operating system that reads it, and the crate repeats it as a
-  constant so that it depends on nothing.
+  constant, `OWNER`, so that it depends on nothing.
+- A reader matches the note by its owner and its type. `readelf -n` reads type 4 without the owner
+  and labels this note a Go build identifier.
+- Each interface crate owns its id for good. The registry of ids lives with the system that reads
+  the note, and this crate reserves `21` for itself.
 
 ## What the proofs cover
 
-Three Kani harnesses in `src/lib.rs` prove the codec. Each has a falsification patch in
+Four Kani harnesses in `src/lib.rs` prove the codec. Each has a falsification patch in
 `falsifications/` that breaks the code under proof and turns the harness red.
 
 | Harness | Property |
@@ -113,8 +148,8 @@ cargo kani
 ```
 
 A passing run prints warnings that mean nothing, among them `use of an unstable feature` for
-`register_tool`. The answer is the last line, `Complete - 3 successfully verified harnesses, 0
-failures, 3 total.`
+`register_tool`. The answer is the last line, `Complete - 4 successfully verified harnesses, 0
+failures, 4 total.`
 
 ### Running one falsification patch
 

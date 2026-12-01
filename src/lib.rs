@@ -1,51 +1,19 @@
-//! **The `INTERFACES` note**: the interface versions a program was built against.
-//!
-//! A package declares what it links by carrying one note in its manifest note section, the section
-//! and `PT_NOTE` that a family of manifest notes shares. The host that spawns the program reads it
-//! and refuses a program whose note does not decode, or declares a version of an interface that the
-//! host serves at another version. The other interfaces a note lists are carried and not compared
-//! at spawn. The note has a type of its own, `4`, and not a descriptor version.
-//!
-//! The descriptor, little-endian: a version word, a count word, then `count` records of an interface
-//! id (`u64`, each interface crate's `INTERFACE_ID`, strictly ascending) and that interface's
-//! version (`u32`). One list has one encoding. The reader accepts descriptor versions 1 and 2 and
-//! the encoder writes 2. They differ only in how a record's version reads. In version 1 it is one
-//! plain number that must equal the host's. In version 2 it is an [`InterfaceVersion`] pair: the
-//! breaking part must match the host's, and the additions part must be at most the host's.
-//!
-//! The note's header (the owner string, then the type and the descriptor) is the one every note in
-//! that section has. The owner string names the operating system that reads the note.
-//!
-//! # What a stranger needs to place and read the note
-//!
-//! - Every word is little-endian, whatever the target's byte order: the encoder writes each one
-//!   with `to_le_bytes`, and an ELF note's own header is in the file's byte order, so a big-endian
-//!   file would carry a header this crate does not write.
-//! - The linker must keep the section: the link script has to `KEEP` the input section
-//!   the macro names into an output section inside a `PT_NOTE` segment, and that segment
-//!   has to lie in a readable `PT_LOAD`. A program whose link script drops it carries no note,
-//!   which the next rule reads as declaring nothing.
-//! - [`Interfaces::check_served`] refuses only an entry the host cannot serve. Whether a missing
-//!   note or entry may run is the host's rule; it reads an entry with [`Interfaces::version_of`].
-//! - Each interface crate owns its id for good; the registry of ids lives with the system that
-//!   reads the note, and this crate reserves `21` for itself.
-//!
-//! BUGS: a program names its interfaces by hand in [`carry_interfaces!`], although each version
-//! comes from the crate's constant. Deriving the list from the dependency graph at package build
-//! waits for a package that links its interfaces as separate crates.
-//!
-//! BUGS: this crate cannot tell an interface left out of the note from one not used, so
-//! [`Interfaces::check_served`] passes both, and a host that wants an entry must refuse its absence
-//! itself. The note is a compatibility check and not an authority check.
-
+#![doc = include_str!("../README.md")]
 #![no_std]
 // The crate holds no unsafe code. The `unsafe(link_section)` attribute in `carry_interfaces!`
 // expands in the program that calls the macro, never here.
 #![forbid(unsafe_code)]
 
-/// The note's owner string, without its null (NUL) terminator. The sibling manifest-note crate holds the
-/// same bytes; this crate repeats them so that it depends on nothing.
-const OWNER: &[u8] = b"nife"; // wire literal
+/// **The note's owner string**, without its null (NUL) terminator. A reader matches the note by
+/// this owner and the type [`INTERFACES`]. The owner names the operating system that reads the
+/// note, and the sibling manifest-note crate holds the same bytes; this crate repeats them so that
+/// it depends on nothing. The name is provisional.
+pub const OWNER: &[u8] = b"nife"; // wire literal
+
+/// **The input section [`carry_interfaces!`] places the note in**: the manifest note section, which
+/// a family of manifest notes shares. The link script keeps it in a `PT_NOTE` segment. The name is
+/// provisional.
+pub const NOTE_SECTION: &str = ".note.nife.manifest"; // wire literal
 
 /// `OWNER` with its NUL terminator, padded to the note's 4-byte alignment.
 const NAME_FIELD_BYTES: usize = 8;
@@ -55,7 +23,7 @@ const HEADER_BYTES: usize = 12;
 
 /// Why a descriptor was refused. A later descriptor version may add a cause, so a match on it
 /// needs a wildcard arm.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 #[non_exhaustive]
 pub enum Error {
     /// Fewer than four bytes, so not even a version.
@@ -192,7 +160,9 @@ pub const MAXIMUM_INTERFACES: usize = 64;
 pub const INTERFACE_RECORD_BYTES: usize = 12;
 
 /// One declared interface: the id its crate owns and the version the program was built against.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+///
+/// The order is by `id`, then by `version`, the order a descriptor lists its records in.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub struct DeclaredInterface {
     /// The crate's `INTERFACE_ID`.
     pub id: u64,
@@ -202,14 +172,27 @@ pub struct DeclaredInterface {
 }
 
 /// An [`INTERFACES`] descriptor's length for `count` records.
+///
+/// # Examples
+///
+/// ```
+/// use interfaces_note::descriptor_bytes;
+/// assert_eq!(descriptor_bytes(0), 8);
+/// assert_eq!(descriptor_bytes(2), 8 + 2 * 12);
+/// ```
 pub const fn descriptor_bytes(count: usize) -> usize {
     8 + count * INTERFACE_RECORD_BYTES
 }
 
 /// The bytes of an interface list, as descriptor version [`INTERFACES_VERSION`] (2). A `const fn`,
 /// so a program's list is computed by the compiler; `LEN` is [`descriptor_bytes`] of the list's
-/// length. It panics, a compile error in a constant, on a `LEN` that is not that length, more than
-/// [`MAXIMUM_INTERFACES`] entries, or ids that do not strictly ascend.
+/// length.
+///
+/// # Panics
+///
+/// On a `LEN` that is not [`descriptor_bytes`] of the list's length, more than
+/// [`MAXIMUM_INTERFACES`] entries, or ids that do not strictly ascend. In a constant the panic is a
+/// compile error.
 ///
 /// # Examples
 ///
@@ -219,7 +202,8 @@ pub const fn descriptor_bytes(count: usize) -> usize {
 ///     DeclaredInterface { id: 1, version: 3 },
 ///     DeclaredInterface { id: 9, version: 1 },
 /// ]);
-/// assert_eq!(decode_interfaces(&bytes).unwrap().len(), 2);
+/// assert_eq!(decode_interfaces(&bytes)?.len(), 2);
+/// # Ok::<(), interfaces_note::Error>(())
 /// ```
 pub const fn encode_interfaces<const LEN: usize>(list: &[DeclaredInterface]) -> [u8; LEN] {
     encode_interfaces_version(INTERFACES_VERSION, list)
@@ -228,7 +212,12 @@ pub const fn encode_interfaces<const LEN: usize>(list: &[DeclaredInterface]) -> 
 /// The bytes of an interface list as descriptor version `descriptor_version`, which is
 /// [`INTERFACES_VERSION_ONE`] or [`INTERFACES_VERSION`]. The two layouts are identical byte for
 /// byte except the first word. The version only changes how a host reads each record's version.
-/// It panics on any other `descriptor_version`, and on everything [`encode_interfaces`] panics on.
+///
+/// # Panics
+///
+/// On any other `descriptor_version`, and on everything [`encode_interfaces`] panics on.
+///
+/// # Examples
 ///
 /// ```
 /// use interfaces_note::{
@@ -239,7 +228,8 @@ pub const fn encode_interfaces<const LEN: usize>(list: &[DeclaredInterface]) -> 
 ///     INTERFACES_VERSION_ONE,
 ///     &[DeclaredInterface { id: 4, version: 7 }],
 /// );
-/// assert_eq!(decode_interfaces(&bytes).unwrap().descriptor_version(), INTERFACES_VERSION_ONE);
+/// assert_eq!(decode_interfaces(&bytes)?.descriptor_version(), INTERFACES_VERSION_ONE);
+/// # Ok::<(), interfaces_note::Error>(())
 /// ```
 pub const fn encode_interfaces_version<const LEN: usize>(
     descriptor_version: u32,
@@ -290,7 +280,9 @@ const fn write_descriptor(
 }
 
 /// **A decoded interface list**: a view of the descriptor [`decode_interfaces`] checked whole.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+///
+/// `for entry in list` walks it, as [`Interfaces::iter`] does.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct Interfaces<'a> {
     descriptor_version: u32,
     records: &'a [u8],
@@ -299,56 +291,167 @@ pub struct Interfaces<'a> {
 impl<'a> Interfaces<'a> {
     /// The descriptor version this list was read from: [`INTERFACES_VERSION_ONE`] or
     /// [`INTERFACES_VERSION`]. It decides how [`Interfaces::check_served`] compares a version.
-    pub fn descriptor_version(&self) -> u32 {
+    pub const fn descriptor_version(&self) -> u32 {
         self.descriptor_version
     }
 
     /// How many interfaces.
-    pub fn len(&self) -> usize {
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use interfaces_note::{DeclaredInterface, decode_interfaces, descriptor_bytes, encode_interfaces};
+    /// let bytes: [u8; descriptor_bytes(2)] = encode_interfaces(&[
+    ///     DeclaredInterface { id: 1, version: 3 },
+    ///     DeclaredInterface { id: 9, version: 1 },
+    /// ]);
+    /// assert_eq!(decode_interfaces(&bytes)?.len(), 2);
+    /// # Ok::<(), interfaces_note::Error>(())
+    /// ```
+    pub const fn len(&self) -> usize {
         self.records.len() / INTERFACE_RECORD_BYTES
     }
 
     /// Whether the list is empty, which a descriptor may say.
-    pub fn is_empty(&self) -> bool {
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use interfaces_note::{decode_interfaces, descriptor_bytes, encode_interfaces};
+    /// let bytes: [u8; descriptor_bytes(0)] = encode_interfaces(&[]);
+    /// assert!(decode_interfaces(&bytes)?.is_empty());
+    /// # Ok::<(), interfaces_note::Error>(())
+    /// ```
+    pub const fn is_empty(&self) -> bool {
         self.records.is_empty()
     }
 
     /// The declared interfaces in ascending id order. They come by value, not by reference: the
     /// iterator decodes each record from the descriptor's bytes as it goes, so none is stored to
     /// borrow.
-    pub fn iter(&self) -> impl Iterator<Item = DeclaredInterface> + use<'a> {
-        let records = self.records;
-        (0..records.len() / INTERFACE_RECORD_BYTES).map(move |i| {
-            record(&records[i * INTERFACE_RECORD_BYTES..(i + 1) * INTERFACE_RECORD_BYTES])
-        })
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use interfaces_note::{DeclaredInterface, decode_interfaces, descriptor_bytes, encode_interfaces};
+    /// const LIST: [DeclaredInterface; 2] = [
+    ///     DeclaredInterface { id: 1, version: 3 },
+    ///     DeclaredInterface { id: 9, version: 1 },
+    /// ];
+    /// let bytes: [u8; descriptor_bytes(2)] = encode_interfaces(&LIST);
+    /// let list = decode_interfaces(&bytes)?;
+    /// assert!(list.iter().eq(LIST));
+    /// assert_eq!(list.iter().rev().next(), Some(LIST[1]));
+    /// # Ok::<(), interfaces_note::Error>(())
+    /// ```
+    pub fn iter(&self) -> Iter<'a> {
+        Iter {
+            records: self.records.as_chunks::<INTERFACE_RECORD_BYTES>().0.iter(),
+        }
     }
 
     /// The version declared for `id`, or `None` when the program declares nothing about it. A
     /// linear walk: a list holds at most 64 records.
     ///
+    /// # Examples
+    ///
     /// ```
     /// use interfaces_note::{DeclaredInterface, decode_interfaces, encode_interfaces, descriptor_bytes};
     /// let bytes: [u8; descriptor_bytes(1)] = encode_interfaces(&[DeclaredInterface { id: 4, version: 7 }]);
-    /// let list = decode_interfaces(&bytes).unwrap();
+    /// let list = decode_interfaces(&bytes)?;
     /// assert_eq!(list.version_of(4), Some(7));
     /// assert_eq!(list.version_of(5), None);
+    /// # Ok::<(), interfaces_note::Error>(())
     /// ```
-    pub fn version_of(&self, id: u64) -> Option<u32> {
-        self.iter().find(|d| d.id == id).map(|d| d.version)
+    pub const fn version_of(&self, id: u64) -> Option<u32> {
+        let mut i = 0;
+        while i < self.len() {
+            let entry = record_at(self.records, i);
+            if entry.id == id {
+                return Some(entry.version);
+            }
+            i += 1;
+        }
+        None
     }
 }
 
-fn record(r: &[u8]) -> DeclaredInterface {
+/// **The declared interfaces of an [`Interfaces`] list**, in ascending id order, by value. Made by
+/// [`Interfaces::iter`] and by `for entry in list`. It knows its length and walks from either end.
+/// The name is provisional.
+#[derive(Clone, Debug)]
+pub struct Iter<'a> {
+    records: core::slice::Iter<'a, [u8; INTERFACE_RECORD_BYTES]>,
+}
+
+impl Iterator for Iter<'_> {
+    type Item = DeclaredInterface;
+
+    fn next(&mut self) -> Option<DeclaredInterface> {
+        self.records.next().map(|r| record_at(r, 0))
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.records.size_hint()
+    }
+}
+
+impl DoubleEndedIterator for Iter<'_> {
+    fn next_back(&mut self) -> Option<DeclaredInterface> {
+        self.records.next_back().map(|r| record_at(r, 0))
+    }
+}
+
+impl ExactSizeIterator for Iter<'_> {}
+
+impl core::iter::FusedIterator for Iter<'_> {}
+
+impl<'a> IntoIterator for Interfaces<'a> {
+    type Item = DeclaredInterface;
+    type IntoIter = Iter<'a>;
+
+    fn into_iter(self) -> Iter<'a> {
+        self.iter()
+    }
+}
+
+impl<'a> IntoIterator for &Interfaces<'a> {
+    type Item = DeclaredInterface;
+    type IntoIter = Iter<'a>;
+
+    fn into_iter(self) -> Iter<'a> {
+        self.iter()
+    }
+}
+
+/// The record at index `i` of `records`. `const`, so it indexes byte by byte.
+const fn record_at(records: &[u8], i: usize) -> DeclaredInterface {
+    let r = i * INTERFACE_RECORD_BYTES;
     DeclaredInterface {
-        id: u64::from_le_bytes([r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7]]),
-        version: u32::from_le_bytes([r[8], r[9], r[10], r[11]]),
+        id: u64::from_le_bytes([
+            records[r],
+            records[r + 1],
+            records[r + 2],
+            records[r + 3],
+            records[r + 4],
+            records[r + 5],
+            records[r + 6],
+            records[r + 7],
+        ]),
+        version: u32::from_le_bytes([
+            records[r + 8],
+            records[r + 9],
+            records[r + 10],
+            records[r + 11],
+        ]),
     }
 }
 
 /// **An [`INTERFACES`] descriptor, decoded**, or why not. It reads descriptor versions 1 and 2. A
 /// descriptor version other than those, a count past
 /// [`MAXIMUM_INTERFACES`] or one that disagrees with the length, and ids that do not strictly
-/// ascend all refuse, so no second spelling of a list decodes.
+/// ascend all refuse, so no second spelling of a list decodes. A `const fn`, so a program can
+/// assert at compile time what a descriptor declares.
 ///
 /// # Errors
 ///
@@ -364,46 +467,52 @@ fn record(r: &[u8]) -> DeclaredInterface {
 /// use interfaces_note::{Error, decode_interfaces};
 /// assert_eq!(decode_interfaces(&[1, 0]), Err(Error::NoVersion));
 /// assert_eq!(decode_interfaces(&[7, 0, 0, 0, 0, 0, 0, 0]), Err(Error::UnknownVersion));
-/// assert!(decode_interfaces(&[1, 0, 0, 0, 0, 0, 0, 0]).unwrap().is_empty());
+/// assert!(decode_interfaces(&[1, 0, 0, 0, 0, 0, 0, 0])?.is_empty());
+/// # Ok::<(), Error>(())
 /// ```
-pub fn decode_interfaces(d: &[u8]) -> Result<Interfaces<'_>, Error> {
-    let version = d.get(..4).ok_or(Error::NoVersion)?;
-    let descriptor_version = u32::from_le_bytes([version[0], version[1], version[2], version[3]]);
+pub const fn decode_interfaces(d: &[u8]) -> Result<Interfaces<'_>, Error> {
+    let Some((version, rest)) = d.split_first_chunk::<4>() else {
+        return Err(Error::NoVersion);
+    };
+    let descriptor_version = u32::from_le_bytes(*version);
     if descriptor_version != INTERFACES_VERSION_ONE && descriptor_version != INTERFACES_VERSION {
         return Err(Error::UnknownVersion);
     }
-    let count = d.get(4..8).ok_or(Error::WrongLength)?;
-    let count = u32::from_le_bytes([count[0], count[1], count[2], count[3]]) as usize;
+    let Some((count, records)) = rest.split_first_chunk::<4>() else {
+        return Err(Error::WrongLength);
+    };
+    let count = u32::from_le_bytes(*count) as usize;
     if count > MAXIMUM_INTERFACES {
         return Err(Error::TooManyInterfaces { offset: 4 });
     }
     if d.len() != descriptor_bytes(count) {
         return Err(Error::WrongLength);
     }
-    let mut previous: Option<u64> = None;
-    for i in 0..count {
-        let at = 8 + i * INTERFACE_RECORD_BYTES;
-        let id = record(&d[at..at + INTERFACE_RECORD_BYTES]).id;
-        if previous.is_some_and(|p| p >= id) {
-            return Err(Error::IdsNotAscending { offset: at });
+    let mut i = 1;
+    while i < count {
+        if record_at(records, i - 1).id >= record_at(records, i).id {
+            return Err(Error::IdsNotAscending {
+                offset: descriptor_bytes(i),
+            });
         }
-        previous = Some(id);
+        i += 1;
     }
     Ok(Interfaces {
         descriptor_version,
-        records: &d[8..],
+        records,
     })
 }
 
 /// **A program was built against a version of an interface that its host does not serve**, with
 /// both sides: what the program declared and what the host serves. The host refuses a spawn with
-/// it, so the refusal names both.
+/// it, so the error names both. [`Interfaces::check_served`] and
+/// [`Interfaces::check_served_table`] return it. The name is provisional.
 ///
 /// The fields stay readable. The struct is `#[non_exhaustive]`, so only this crate builds one and a
 /// later field breaks no caller; a pattern on it needs `..`.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 #[non_exhaustive]
-pub struct Refusal {
+pub struct CheckServedError {
     /// The interface's `INTERFACE_ID`.
     pub interface: u64,
     /// The version the program declared.
@@ -412,7 +521,7 @@ pub struct Refusal {
     pub served: u32,
 }
 
-impl core::fmt::Display for Refusal {
+impl core::fmt::Display for CheckServedError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         write!(
             f,
@@ -422,15 +531,15 @@ impl core::fmt::Display for Refusal {
     }
 }
 
-impl core::error::Error for Refusal {}
+impl core::error::Error for CheckServedError {}
 
 impl Interfaces<'_> {
     /// **Whether this list's entry for `interface` is a version the host serves.** `served` is the
     /// host's version word. `Ok` when the host serves the entry, and also when the list declares
     /// nothing about `interface`: this function compares an entry and has none to compare. A host
     /// that requires the entry refuses its absence itself, with [`Interfaces::version_of`]; `Ok`
-    /// here does not mean the program may run. Otherwise the result is a [`Refusal`] naming both
-    /// words. How the entry compares depends on the descriptor version:
+    /// here does not mean the program may run. How the entry compares depends on the descriptor
+    /// version:
     ///
     /// - Descriptor version 1: equality. Either side of `served` refuses.
     /// - Descriptor version 2: both words are [`InterfaceVersion`] pairs. The breaking parts must be
@@ -438,25 +547,26 @@ impl Interfaces<'_> {
     ///
     /// # Errors
     ///
-    /// [`Refusal`] when the list declares `interface` at a version a host at `served` does not
-    /// serve.
+    /// [`CheckServedError`], naming both words, when the list declares `interface` at a version a
+    /// host at `served` does not serve.
     ///
     /// # Examples
     ///
     /// ```
     /// use interfaces_note::{DeclaredInterface, decode_interfaces, encode_interfaces, descriptor_bytes};
     /// let bytes: [u8; descriptor_bytes(1)] = encode_interfaces(&[DeclaredInterface { id: 4, version: 7 }]);
-    /// let list = decode_interfaces(&bytes).unwrap();
+    /// let list = decode_interfaces(&bytes)?;
     /// // Descriptor version 2: the entry is the pair 0.7, so a host at 0.8 serves it.
     /// assert!(list.check_served(4, 7).is_ok());
     /// assert!(list.check_served(4, 8).is_ok());
     /// assert!(list.check_served(4, 6).is_err());
     /// assert!(list.check_served(4, 0x0001_0007).is_err(), "a different breaking part");
     /// assert!(list.check_served(5, 1).is_ok(), "no entry, nothing to refuse");
+    /// # Ok::<(), interfaces_note::Error>(())
     /// ```
-    pub fn check_served(&self, interface: u64, served: u32) -> Result<(), Refusal> {
+    pub const fn check_served(&self, interface: u64, served: u32) -> Result<(), CheckServedError> {
         match self.version_of(interface) {
-            Some(declared) if !self.serves(declared, served) => Err(Refusal {
+            Some(declared) if !self.serves(declared, served) => Err(CheckServedError {
                 interface,
                 declared,
                 served,
@@ -464,12 +574,79 @@ impl Interfaces<'_> {
             _ => Ok(()),
         }
     }
-}
 
-impl Interfaces<'_> {
+    /// **[`Interfaces::check_served`] for a host's whole served table, in one walk.** `served`
+    /// lists each interface the host serves as a [`DeclaredInterface`] of its id and the host's
+    /// version word, in strictly ascending id order. The walk merges the two ascending lists, so it
+    /// reads each record once where a call of `check_served` per interface restarts from the first.
+    /// An interface on one side only passes, as it does in `check_served`. The name is
+    /// provisional.
+    ///
+    /// # Errors
+    ///
+    /// [`CheckServedError`] for the entry with the lowest id that the host does not serve.
+    ///
+    /// # Panics
+    ///
+    /// When the ids of `served` do not strictly ascend. A host's table is its own constant, so the
+    /// order is the caller's to keep.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use interfaces_note::{DeclaredInterface, decode_interfaces, descriptor_bytes, encode_interfaces};
+    /// let bytes: [u8; descriptor_bytes(2)] = encode_interfaces(&[
+    ///     DeclaredInterface { id: 4, version: 7 },
+    ///     DeclaredInterface { id: 9, version: 1 },
+    /// ]);
+    /// let list = decode_interfaces(&bytes)?;
+    /// let host = [
+    ///     DeclaredInterface { id: 2, version: 5 },
+    ///     DeclaredInterface { id: 4, version: 8 },
+    ///     DeclaredInterface { id: 9, version: 1 },
+    /// ];
+    /// assert_eq!(list.check_served_table(&host), Ok(()));
+    /// let older = [DeclaredInterface { id: 4, version: 6 }];
+    /// assert_eq!(list.check_served_table(&older).unwrap_err().interface, 4);
+    /// # Ok::<(), interfaces_note::Error>(())
+    /// ```
+    pub const fn check_served_table(
+        &self,
+        served: &[DeclaredInterface],
+    ) -> Result<(), CheckServedError> {
+        let mut j = 1;
+        while j < served.len() {
+            assert!(
+                served[j - 1].id < served[j].id,
+                "served interface ids strictly ascend, each once"
+            );
+            j += 1;
+        }
+        let (mut i, mut j) = (0, 0);
+        while i < self.len() && j < served.len() {
+            let entry = record_at(self.records, i);
+            let host = served[j];
+            if entry.id < host.id {
+                i += 1;
+            } else if entry.id > host.id {
+                j += 1;
+            } else if self.serves(entry.version, host.version) {
+                // The next step passes the host entry, whose id is now below the list's.
+                i += 1;
+            } else {
+                return Err(CheckServedError {
+                    interface: entry.id,
+                    declared: entry.version,
+                    served: host.version,
+                });
+            }
+        }
+        Ok(())
+    }
+
     /// Whether a host at `served` serves a record that declares `declared`, by this list's
     /// descriptor version.
-    fn serves(&self, declared: u32, served: u32) -> bool {
+    const fn serves(&self, declared: u32, served: u32) -> bool {
         if self.descriptor_version == INTERFACES_VERSION_ONE {
             declared == served
         } else {
@@ -480,6 +657,13 @@ impl Interfaces<'_> {
 
 /// How long a whole [`INTERFACES`] note is for `count` records: header, owner and descriptor. Every
 /// part is a multiple of four, so there is no trailing pad.
+///
+/// # Examples
+///
+/// ```
+/// use interfaces_note::{descriptor_bytes, note_bytes};
+/// assert_eq!(note_bytes(1), 12 + 8 + descriptor_bytes(1));
+/// ```
 pub const fn note_bytes(count: usize) -> usize {
     HEADER_BYTES + NAME_FIELD_BYTES + descriptor_bytes(count)
 }
@@ -487,18 +671,26 @@ pub const fn note_bytes(count: usize) -> usize {
 /// **A whole [`INTERFACES`] note**, what [`carry_interfaces!`] places. `N` is
 /// [`note_bytes`] of the list. The bytes are private, so only [`InterfacesNote::of`] makes one;
 /// read them with [`InterfacesNote::as_bytes`].
+#[derive(Clone, PartialEq, Eq, Debug)]
 #[repr(C, align(4))]
 pub struct InterfacesNote<const N: usize>([u8; N]);
 
 impl<const N: usize> InterfacesNote<N> {
-    /// The note declaring `list`. It panics, a compile error in a constant, on an `N` that is not
-    /// [`note_bytes`] of the list, and on everything [`encode_interfaces`] panics on.
+    /// The note declaring `list`.
+    ///
+    /// # Panics
+    ///
+    /// On an `N` that is not [`note_bytes`] of the list, and on everything [`encode_interfaces`]
+    /// panics on. In a constant the panic is a compile error.
+    ///
+    /// # Examples
     ///
     /// ```
-    /// use interfaces_note::{DeclaredInterface, InterfacesNote, note_bytes};
+    /// use interfaces_note::{DeclaredInterface, InterfacesNote, OWNER, note_bytes};
     /// const NOTE: InterfacesNote<{ note_bytes(1) }> =
     ///     InterfacesNote::of(&[DeclaredInterface { id: 4, version: 7 }]);
     /// assert_eq!(NOTE.as_bytes().len(), note_bytes(1));
+    /// assert_eq!(&NOTE.as_bytes()[12..12 + OWNER.len()], OWNER);
     /// ```
     pub const fn of(list: &[DeclaredInterface]) -> Self {
         assert!(
@@ -536,8 +728,7 @@ impl<const N: usize> InterfacesNote<N> {
 
 /// **Declare the interface versions this program was built against.** One line at module scope in
 /// the program's root. It takes a `&[DeclaredInterface]` in ascending id order, each version read from the
-/// interface crate's constant, and places one [`InterfacesNote`] in the manifest note section, the
-/// section and `PT_NOTE` a manifest uses:
+/// interface crate's constant, and places one [`InterfacesNote`] in [`NOTE_SECTION`]:
 ///
 /// ```
 /// # // The section name is an ELF one, and a Mach-O host refuses it, so `cargo test` on macOS
@@ -550,7 +741,8 @@ impl<const N: usize> InterfacesNote<N> {
 /// # }
 /// ```
 ///
-/// An unsorted list is a compile error. A program calls this macro once, in its root, and a library
+/// An unsorted list is a compile error, and so is a big-endian target, whose readers expect a note
+/// header this crate does not write. A program calls this macro once, in its root, and a library
 /// never calls it. The static it declares is named `CARRIED_INTERFACES_NOTE` and exports the
 /// provisional symbol `carried_interfaces_note`, so a second call anywhere in a program is a
 /// duplicate symbol, refused when the program is built or linked:
@@ -571,6 +763,10 @@ impl<const N: usize> InterfacesNote<N> {
 #[macro_export]
 macro_rules! carry_interfaces {
     ($list:expr) => {
+        #[cfg(target_endian = "big")]
+        ::core::compile_error!(
+            "interfaces_note writes a little-endian note, which no reader of a big-endian file can walk"
+        );
         #[used]
         #[unsafe(export_name = "carried_interfaces_note")] // provisional symbol name
         #[unsafe(link_section = ".note.nife.manifest")] // wire literal
@@ -821,7 +1017,7 @@ mod interface_tests {
             assert_eq!(error.to_string(), message);
             assert!(core::error::Error::source(&error).is_none());
         }
-        let refusal = Refusal {
+        let refusal = CheckServedError {
             interface: 4,
             declared: 7,
             served: 0x0001_0007,
@@ -854,6 +1050,7 @@ mod interface_tests {
         assert_eq!(&b[4..8], &(descriptor_bytes(3) as u32).to_le_bytes());
         assert_eq!(&b[8..12], &INTERFACES.to_le_bytes());
         assert_eq!(&b[12..16], b"nife"); // wire literal
+        assert_eq!(&b[12..16], OWNER);
         assert_eq!(&b[16..20], &[0, 0, 0, 0]);
         assert_eq!(b.len(), 20 + descriptor_bytes(3));
         assert_eq!(decode_interfaces(&b[20..]).unwrap().version_of(4), Some(7));
@@ -924,7 +1121,7 @@ mod interface_tests {
         assert_eq!(check((2, 6)), Ok(()));
         assert_eq!(check((2, u16::MAX)), Ok(()));
         let refusal = |host: (u16, u16)| {
-            Err(Refusal {
+            Err(CheckServedError {
                 interface: 4,
                 declared: program,
                 served: InterfaceVersion::new(host.0, host.1).word(),
@@ -954,7 +1151,7 @@ mod interface_tests {
         assert_eq!(list.version_of(4), Some(7));
         assert_eq!(list.check_served(4, 7), Ok(()));
         let refusal = |served| {
-            Err(Refusal {
+            Err(CheckServedError {
                 interface: 4,
                 declared: 7,
                 served,
@@ -1021,5 +1218,165 @@ mod interface_tests {
             let list = decode_interfaces(&empty).unwrap();
             assert_eq!(list.check_served(1, 1), Ok(()));
         }
+    }
+
+    /// **The section constant is the literal the macro writes.** An attribute takes only a literal,
+    /// so the macro spells the section out, and this test reads the macro's source to tie the two.
+    #[test]
+    fn the_macro_places_the_note_in_the_section_constant() {
+        let source = include_str!("lib.rs");
+        let attribute = std::format!("#[unsafe(link_section = \"{NOTE_SECTION}\")]");
+        assert_eq!(source.matches(attribute.as_str()).count(), 1);
+        assert_eq!(
+            source.matches("link_section = \"").count(),
+            1,
+            "the macro writes one section"
+        );
+    }
+
+    /// **The iterator is named, knows its length and walks from either end**, and a list walks
+    /// with `for` by value and by reference.
+    #[test]
+    fn the_iterator_knows_its_length_and_walks_both_ways() {
+        let bytes: [u8; descriptor_bytes(3)] = encode_interfaces(&LIST);
+        let list = decode_interfaces(&bytes).unwrap();
+        let mut walk: Iter<'_> = list.iter();
+        assert_eq!(walk.len(), 3);
+        assert_eq!(walk.size_hint(), (3, Some(3)));
+        assert_eq!(walk.next(), Some(LIST[0]));
+        assert_eq!(walk.len(), 2);
+        let mut again = walk.clone();
+        assert_eq!(walk.next_back(), Some(LIST[2]));
+        assert_eq!(walk.len(), 1);
+        assert_eq!(walk.next_back(), Some(LIST[1]));
+        assert_eq!(walk.next_back(), None);
+        assert_eq!(walk.next(), None);
+        assert_eq!(again.next(), Some(LIST[1]), "a clone walks on its own");
+        assert!(list.iter().rev().eq(LIST.iter().rev().copied()));
+        let mut by_value = std::vec::Vec::new();
+        for entry in list {
+            by_value.push(entry);
+        }
+        let mut by_reference = std::vec::Vec::new();
+        for entry in &list {
+            by_reference.push(entry);
+        }
+        assert_eq!(by_value, LIST);
+        assert_eq!(by_reference, LIST);
+    }
+
+    /// **The decoder and the check run in a constant**, so a program can assert at compile time
+    /// what its descriptor declares.
+    #[test]
+    fn the_decoder_runs_at_compile_time() {
+        const BYTES: [u8; descriptor_bytes(3)] = encode_interfaces(&LIST);
+        const DECLARED: usize = match decode_interfaces(&BYTES) {
+            Ok(list) => list.len(),
+            Err(_) => panic!("the list decodes"),
+        };
+        const SEVEN: Option<u32> = match decode_interfaces(&BYTES) {
+            Ok(list) => list.version_of(4),
+            Err(_) => None,
+        };
+        const SERVED: bool = match decode_interfaces(&BYTES) {
+            Ok(list) => list.check_served(4, 8).is_ok() && list.check_served(4, 6).is_err(),
+            Err(_) => false,
+        };
+        const TABLE: bool = match decode_interfaces(&BYTES) {
+            Ok(list) => {
+                let behind = [DeclaredInterface { id: 4, version: 6 }];
+                let ahead = [
+                    DeclaredInterface { id: 0, version: 0 },
+                    DeclaredInterface { id: 4, version: 8 },
+                    DeclaredInterface { id: 5, version: 0 },
+                ];
+                list.check_served_table(&ahead).is_ok() && list.check_served_table(&behind).is_err()
+            }
+            Err(_) => false,
+        };
+        const REFUSED: Result<Interfaces<'static>, Error> = decode_interfaces(&[2, 0, 0, 0, 1]);
+        assert_eq!(DECLARED, 3);
+        assert_eq!(SEVEN, Some(7));
+        const { assert!(SERVED) };
+        const { assert!(TABLE) };
+        assert_eq!(REFUSED, Err(Error::WrongLength));
+    }
+
+    /// **The order of declared interfaces is the descriptor's**: by id, then by version.
+    #[test]
+    fn declared_interfaces_order_by_id_then_version() {
+        let mut shuffled = [LIST[2], LIST[0], LIST[1]];
+        shuffled.sort();
+        assert_eq!(shuffled, LIST);
+        assert!(DeclaredInterface { id: 1, version: 9 } < DeclaredInterface { id: 2, version: 0 });
+        assert!(DeclaredInterface { id: 1, version: 1 } < DeclaredInterface { id: 1, version: 2 });
+        let note = InterfacesNote::<{ note_bytes(3) }>::of(&LIST);
+        assert_eq!(note.clone(), note);
+        assert!(std::format!("{note:?}").starts_with("InterfacesNote(["));
+    }
+
+    /// **The table check merges the two lists**: an entry the host serves passes, an interface on
+    /// one side only passes, and the first entry the host does not serve is the error.
+    #[test]
+    fn the_table_check_finds_the_first_entry_not_served() {
+        let bytes: [u8; descriptor_bytes(3)] = encode_interfaces(&LIST);
+        let list = decode_interfaces(&bytes).unwrap();
+        let host = |entries: &[(u64, u32)]| -> std::vec::Vec<DeclaredInterface> {
+            entries
+                .iter()
+                .map(|&(id, version)| DeclaredInterface { id, version })
+                .collect()
+        };
+        let big = 0x0102_0304_0506_0708;
+        assert_eq!(list.check_served_table(&[]), Ok(()));
+        assert_eq!(
+            list.check_served_table(&host(&[(1, 1), (4, 7), (big, 0x0a0b_0c0d)])),
+            Ok(())
+        );
+        assert_eq!(
+            list.check_served_table(&host(&[(0, 0), (2, 0), (4, 9), (5, 0), (u64::MAX, 0)])),
+            Ok(()),
+            "interfaces on one side only, and a host with more additions"
+        );
+        let error = |interface, declared, served| {
+            Err(CheckServedError {
+                interface,
+                declared,
+                served,
+            })
+        };
+        assert_eq!(
+            list.check_served_table(&host(&[(1, 1), (4, 6), (big, 0)])),
+            error(4, 7, 6),
+            "the lowest entry not served"
+        );
+        assert_eq!(
+            list.check_served_table(&host(&[(1, 0x0001_0001)])),
+            error(1, 1, 0x0001_0001),
+            "the first record"
+        );
+        assert_eq!(
+            list.check_served_table(&host(&[(3, 1), (big, 0x0a0b_0c0c)])),
+            error(big, 0x0a0b_0c0d, 0x0a0b_0c0c),
+            "the last record, after a host entry the list lacks"
+        );
+        // Each entry checks as `check_served` checks it, under both descriptor versions.
+        let one: [u8; descriptor_bytes(3)] =
+            encode_interfaces_version(INTERFACES_VERSION_ONE, &LIST);
+        let one = decode_interfaces(&one).unwrap();
+        assert_eq!(one.check_served_table(&host(&[(4, 8)])), error(4, 7, 8));
+        assert_eq!(list.check_served_table(&host(&[(4, 8)])), Ok(()));
+    }
+
+    /// **A served table out of order is the caller's error**, and panics rather than answering.
+    #[test]
+    #[should_panic(expected = "served interface ids strictly ascend")]
+    fn a_served_table_out_of_order_panics() {
+        let bytes: [u8; descriptor_bytes(0)] = encode_interfaces(&[]);
+        let list = decode_interfaces(&bytes).unwrap();
+        let _ = list.check_served_table(&[
+            DeclaredInterface { id: 2, version: 1 },
+            DeclaredInterface { id: 2, version: 1 },
+        ]);
     }
 }

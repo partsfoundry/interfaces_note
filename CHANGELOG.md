@@ -25,6 +25,27 @@ sentence beside it.
   order (both names provisional). `Refusal` is `#[non_exhaustive]`, so a caller reads its fields
   and no longer builds one. Both types implement `Display` and `core::error::Error`, and
   `decode_interfaces` and `check_served` list what they return under `# Errors`.
+- Rename `Refusal` to `CheckServedError` (provisional), since the name of an error type ends in
+  `Error` under the library error convention.
+- Export the note's owner string as `OWNER` and its input section as `NOTE_SECTION` (both names
+  provisional), so a reader finds the note without copying either from the source. A test ties
+  the macro's section literal to the constant.
+- Make the README the crate page, give every public function an example and a `# Panics` or
+  `# Errors` section where it has one, and write the examples with `?`.
+- Derive `Hash` on `DeclaredInterface`, `Error`, `CheckServedError` and `Interfaces`, `PartialOrd`
+  and `Ord` on `DeclaredInterface` (by id, then version), and `Debug`, `Clone`, `PartialEq` and
+  `Eq` on `InterfacesNote`.
+- `Interfaces::iter` returns a named iterator, `Iter` (provisional), which is `Clone`,
+  `ExactSizeIterator`, `DoubleEndedIterator` and `FusedIterator`. `Interfaces` and
+  `&Interfaces` implement `IntoIterator`, so `for entry in list` walks a list.
+- Add `Interfaces::check_served_table` (provisional), which checks a host's whole served table in
+  one merge walk instead of one walk per interface.
+- Make `decode_interfaces`, `Interfaces::len`, `is_empty`, `descriptor_version`, `version_of` and
+  `check_served` `const fn`, so a program can assert at compile time what its note declares.
+- `carry_interfaces!` refuses to compile for a big-endian target, whose readers expect a note
+  header in the file's byte order, which this crate does not write.
+- List the packaged files with `include`, so the package carries the source, the README, the
+  changelog and the licenses and not the repository's tooling.
 
 ## BUGS
 

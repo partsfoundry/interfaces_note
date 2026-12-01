@@ -1,0 +1,5 @@
+# `doc_markdown` asks for backticks around anything that looks like an identifier. The README is the
+# crate page, and its title is the package name as plain text, the form every crate README shares,
+# so the package name is a valid word here. `".."` extends clippy's defaults instead of replacing
+# them.
+doc-valid-idents = ["..", "interfaces_note"]
