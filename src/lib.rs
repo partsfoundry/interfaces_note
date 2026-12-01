@@ -25,8 +25,10 @@
 //!   the macro names into an output section inside a `PT_NOTE` segment, and that segment
 //!   has to lie in a readable `PT_LOAD`. A program whose link script drops it carries no note,
 //!   which the next rule reads as declaring nothing.
-//! - An absent note, and an absent entry for an interface, pass [`Interfaces::check_served`]: only
-//!   an entry the host cannot serve refuses.
+//! - [`Interfaces::check_served`] refuses only an entry the host cannot serve, and passes an
+//!   absent entry. Whether a missing note or a missing entry may run is the host's rule, not this
+//!   crate's: a host may require an entry for an interface it serves, read it with
+//!   [`Interfaces::version_of`], and refuse a program that has none.
 //! - Each interface crate owns its id for good; the registry of ids lives with the system that
 //!   reads the note, and this crate reserves `21` for itself.
 //!
@@ -34,9 +36,10 @@
 //! comes from the crate's constant. Deriving the list from the dependency graph at package build
 //! waits for a package that links its interfaces as separate crates.
 //!
-//! BUGS: a program with no `INTERFACES` note declares nothing and is spawned unchecked. The note is
-//! a compatibility check and not an authority check, so leaving it out costs a hostile package
-//! nothing it could have gained.
+//! BUGS: this crate cannot tell a program that left an interface out of its note from one that does
+//! not use it, so [`Interfaces::check_served`] passes both, and a host that wants an entry must ask
+//! for it itself. The note is a compatibility check and not an authority check, so a hostile
+//! package gains nothing by leaving an entry out that it could not gain by writing a false one.
 
 #![no_std]
 // The crate holds no unsafe code. The `unsafe(link_section)` attribute in `carry_interfaces!`
@@ -426,10 +429,11 @@ impl core::error::Error for Refusal {}
 
 impl Interfaces<'_> {
     /// **Whether this list's entry for `interface` is a version the host serves.** `served` is the
-    /// host's version word. `Ok` when the host serves the entry, and also when the program declares
-    /// nothing about `interface`: a program without the entry runs as every program did before the
-    /// note existed, and refusing it waits on packages carrying the stamp. Otherwise the result is a
-    /// [`Refusal`] naming both words. How the entry compares depends on the descriptor version:
+    /// host's version word. `Ok` when the host serves the entry, and also when the list declares
+    /// nothing about `interface`: this function compares an entry and has none to compare. A host
+    /// that requires the entry refuses its absence itself, with [`Interfaces::version_of`]; `Ok`
+    /// here does not mean the program may run. Otherwise the result is a [`Refusal`] naming both
+    /// words. How the entry compares depends on the descriptor version:
     ///
     /// - Descriptor version 1: equality. Either side of `served` refuses.
     /// - Descriptor version 2: both words are [`InterfaceVersion`] pairs. The breaking parts must be
