@@ -25,10 +25,8 @@
 //!   the macro names into an output section inside a `PT_NOTE` segment, and that segment
 //!   has to lie in a readable `PT_LOAD`. A program whose link script drops it carries no note,
 //!   which the next rule reads as declaring nothing.
-//! - [`Interfaces::check_served`] refuses only an entry the host cannot serve, and passes an
-//!   absent entry. Whether a missing note or a missing entry may run is the host's rule, not this
-//!   crate's: a host may require an entry for an interface it serves, read it with
-//!   [`Interfaces::version_of`], and refuse a program that has none.
+//! - [`Interfaces::check_served`] refuses only an entry the host cannot serve. Whether a missing
+//!   note or entry may run is the host's rule; it reads an entry with [`Interfaces::version_of`].
 //! - Each interface crate owns its id for good; the registry of ids lives with the system that
 //!   reads the note, and this crate reserves `21` for itself.
 //!
@@ -36,10 +34,9 @@
 //! comes from the crate's constant. Deriving the list from the dependency graph at package build
 //! waits for a package that links its interfaces as separate crates.
 //!
-//! BUGS: this crate cannot tell a program that left an interface out of its note from one that does
-//! not use it, so [`Interfaces::check_served`] passes both, and a host that wants an entry must ask
-//! for it itself. The note is a compatibility check and not an authority check, so a hostile
-//! package gains nothing by leaving an entry out that it could not gain by writing a false one.
+//! BUGS: this crate cannot tell an interface left out of the note from one not used, so
+//! [`Interfaces::check_served`] passes both, and a host that wants an entry must refuse its absence
+//! itself. The note is a compatibility check and not an authority check.
 
 #![no_std]
 // The crate holds no unsafe code. The `unsafe(link_section)` attribute in `carry_interfaces!`
