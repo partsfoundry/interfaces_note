@@ -40,8 +40,9 @@ version is one plain number, and the host serves a program only when the two are
   `TooManyInterfaces` and `IdsNotAscending`, which name the byte `offset` of the field they
   refuse. It is `#[non_exhaustive]`, so a match on it needs a wildcard arm.
 - Read the descriptor version with `Interfaces::descriptor_version`.
-- Check with `Interfaces::check_served`. A served version, an absent entry and an absent note all
-  pass. Under descriptor version 2 the pair rule above decides. Under descriptor version 1 only an
+- Check with `Interfaces::check_served`. A served version and an absent entry pass. A host may
+  still refuse a missing note or a missing entry by its own rule, reading the entry with
+  `Interfaces::version_of`. Under descriptor version 2 the pair rule above decides. Under descriptor version 1 only an
   equal version passes. Any other version returns a `Refusal` that names the declared and the
   served word. Its fields are public to read, and it is `#[non_exhaustive]`, so only this crate
   builds one.
@@ -156,7 +157,8 @@ Once a pre-release tag exists, use `tag = "<that tag>"` in place of `rev`.
 - A program names its interfaces by hand in `carry_interfaces!`, although each version comes from
   the interface crate's constant. Deriving the list from the dependency graph at package build is
   not built.
-- A program with no note declares nothing, and the host spawns it without a check.
+- `check_served` cannot tell a program that left an interface out of its note from one that does
+  not use it, so it passes both. A host that requires an entry has to refuse its absence itself.
 
 ## Minimum Rust version
 
