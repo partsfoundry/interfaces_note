@@ -34,8 +34,8 @@ equal and the program's additions part is at most the host's. In descriptor vers
 version is one plain number, and the host serves a program only when the two are equal.
 
 - Write with `encode_interfaces`, which is `const`, writes descriptor version 2 and refuses an
-  unsorted or repeated list, so in a constant that is a compile error. `encode_interfaces_version`
-  writes either descriptor version.
+  unsorted or repeated list by panicking, which in a constant is a compile error.
+  `encode_interfaces_version` writes either descriptor version.
 - Declare with `carry_interfaces!`, one line at module scope. It places an `InterfacesNote` in the
   manifest note section. Read its bytes with `InterfacesNote::as_bytes`.
 - Read with `decode_interfaces`, which is `const`, returns `Interfaces` or an `Error` and never panics. `Error`
@@ -52,7 +52,8 @@ version is one plain number, and the host serves a program only when the two are
   the served word. Its fields are public to read, and it is `#[non_exhaustive]`, so only this crate
   builds one.
 - Check a host's whole served table in one walk with `Interfaces::check_served_table`, which
-  takes the table in ascending id order and returns the first entry the host does not serve.
+  takes the table in ascending id order and returns the first entry the host does not serve. A
+  table that is out of order or repeats an id is a fault in the host, and the call panics.
 - Both `Error` and `CheckServedError` implement `Display` and `core::error::Error`.
 
 ## EXAMPLES
@@ -64,19 +65,21 @@ const LIST: [DeclaredInterface; 2] = [
     DeclaredInterface { id: 4, version: 7 },
     DeclaredInterface { id: 9, version: 1 },
 ];
-let bytes: [u8; descriptor_bytes(2)] = encode_interfaces(&LIST);
+fn main() -> Result<(), interfaces_note::Error> {
+    let bytes: [u8; descriptor_bytes(2)] = encode_interfaces(&LIST);
 
-let list = decode_interfaces(&bytes)?;
-assert_eq!(list.version_of(4), Some(7));
-assert_eq!(list.check_served(4, 7), Ok(()));
-assert_eq!(list.check_served(5, 3), Ok(())); // no entry, nothing to refuse
-assert_eq!(list.check_served(4, 8), Ok(())); // a host with more additions serves it
-let error = list.check_served(4, 6).unwrap_err();
-assert_eq!((error.declared, error.served), (7, 6));
-for entry in list {
-    assert!(LIST.contains(&entry));
+    let list = decode_interfaces(&bytes)?;
+    assert_eq!(list.version_of(4), Some(7));
+    assert_eq!(list.check_served(4, 7), Ok(()));
+    assert_eq!(list.check_served(5, 3), Ok(())); // no entry, nothing to refuse
+    assert_eq!(list.check_served(4, 8), Ok(())); // a host with more additions serves it
+    let error = list.check_served(4, 6).unwrap_err();
+    assert_eq!((error.declared, error.served), (7, 6));
+    for entry in list {
+        assert!(LIST.contains(&entry));
+    }
+    Ok(())
 }
-# Ok::<(), interfaces_note::Error>(())
 ```
 
 A host decodes the descriptor once and checks it against its own table, in ascending id order,
@@ -107,7 +110,8 @@ assert!(check(&[9, 0, 0, 0, 0, 0, 0, 0], &SERVED).is_err());
   into an output section inside a `PT_NOTE` segment, and that segment has to lie in a readable
   `PT_LOAD`. A link script that drops it leaves the program with no note.
 - The note's owner string names the operating system that reads it, and the crate repeats it as a
-  constant, `OWNER`, so that it depends on nothing.
+  constant, `OWNER`, so that it depends on nothing. The rustdoc of `OWNER` and `NOTE_SECTION` gives
+  their values.
 - A reader matches the note by its owner and its type. `readelf -n` reads type 4 without the owner
   and labels this note a Go build identifier.
 - Each interface crate owns its id for good. The registry of ids lives with the system that reads
@@ -141,15 +145,17 @@ cargo build --lib --target riscv64imac-unknown-none-elf
 
 Install Kani first: run `cargo install --locked kani-verifier --version 0.68.0`, then `cargo kani
 setup`. Setup downloads a model checker and the Rust toolchain that Kani pins, so it needs
-network access. Then run every harness:
+network access. Then run every harness, in about a minute and a half at about 1.6 gigabytes of peak
+memory:
 
 ```sh
 cargo kani
 ```
 
-A passing run prints warnings that mean nothing, among them `use of an unstable feature` for
-`register_tool`. The answer is the last line, `Complete - 4 successfully verified harnesses, 0
-failures, 4 total.`
+A passing run prints two warnings that look like failures. One says `register_tool` is an unstable
+feature. The other lists unsupported constructs (`caller_location`, a foreign function) and says
+verification fails if one is reachable, and none is. The answer is the last line, `Complete - 4
+successfully verified harnesses, 0 failures, 4 total.`
 
 ### Running one falsification patch
 
@@ -161,7 +167,8 @@ cargo kani --harness interface_verification::decode_interfaces_never_panics --ex
 patch -R -p1 --no-backup-if-mismatch < falsifications/interface_verification.decode_interfaces_never_panics.patch
 ```
 
-The failing run prints `VERIFICATION:- FAILED` and `cargo kani` exits 1.
+The failing run prints `VERIFICATION:- FAILED` and `cargo kani` exits 1. This one takes about two
+minutes.
 
 ### Fuzzing
 
@@ -170,8 +177,11 @@ encodes back to the same bytes under its own descriptor version and that `versio
 needs nightly and `cargo install --locked cargo-fuzz --version 0.13.2`:
 
 ```sh
-cargo +nightly fuzz run interfaces_decode fuzz/corpus/interfaces_decode fuzz/seeds/interfaces_decode
+mkdir -p fuzz/corpus/interfaces_decode
+cargo +nightly fuzz run interfaces_decode fuzz/corpus/interfaces_decode fuzz/seeds/interfaces_decode -- -max_total_time=60
 ```
+
+Without `-max_total_time` the run goes on until it finds a crash or is stopped.
 
 The weekly fuzz workflow runs it on a schedule.
 
