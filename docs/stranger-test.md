@@ -26,7 +26,7 @@ seconds at about 1.6 gigabytes of peak memory, turned each harness red with its 
 and reverted it, checked the minimum Rust version, fuzzed the decoder for a minute without a crash,
 and ran a program of its own against the public interface and the rustdoc. Every promise it tested
 held. The bare-metal targets, Rust 1.88, Kani and cargo-fuzz were already installed, so the run did
-not show whether the install steps work. It placed no note in an ELF file, so it did not check the
+not show whether the install steps work. It linked no note into a program, so it did not check the
 linker advice, the big-endian refusal or the `readelf` remark.
 
 It found five gaps in the README, which the change that recorded the run fixed: no proof time or
