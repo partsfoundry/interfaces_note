@@ -46,6 +46,9 @@ sentence beside it.
   header in the file's byte order, which this crate does not write.
 - List the packaged files with `include`, so the package carries the source, the README, the
   changelog and the licenses and not the repository's tooling.
+- The README states what the proofs cost, what a passing run prints and which calls panic, its fuzz
+  command works on a fresh clone, and its first example compiles when copied into a program, all
+  after the first stranger run.
 
 ## BUGS
 

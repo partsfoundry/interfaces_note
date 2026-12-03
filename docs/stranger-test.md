@@ -18,4 +18,23 @@ What a run is:
    not against the stranger.
 4. Record the date on the line below.
 
-Last run: none
+Last run: 2026-12-03
+
+Result of that run, against `9477312`: every promise the stranger tested held. It passed 20 unit
+tests and 17 documentation tests, built the crate for the three bare-metal targets and checked the
+minimum Rust version. It proved all four Kani harnesses in 82 seconds at about 1.6 gigabytes of
+peak memory. Each harness failed under its falsification patch, which it then reverted. It fuzzed
+the decoder for a minute without a crash, and ran a program of its own against the public interface
+and the rustdoc. The bare-metal targets, Rust 1.88, Kani and cargo-fuzz were already installed, so
+the run did not show whether the install steps work. It linked no note into a program, so it did
+not check the linker advice, the big-endian refusal or the `readelf` remark.
+
+It found five gaps in the README, since fixed:
+
+- no proof time or memory;
+- an alarming warning not named;
+- a fuzz command that failed on a fresh clone for want of a corpus directory;
+- two panics not stated;
+- no pointer to the values of `OWNER` and `NOTE_SECTION`.
+
+The first example did not compile when copied, a gap the stranger did not report, also since fixed.
